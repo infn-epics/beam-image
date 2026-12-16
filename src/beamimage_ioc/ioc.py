@@ -173,7 +173,7 @@ class Screen:
         if status == NO_LIGHT:
             return "no light above the background"
         if status == SATURATED:
-            return "saturated: sizes are not reliable"
+            return "saturated: lower the gain or exposure"
         cam, fit = (self.result.match.get(m) for m in MODELS)
         if fit is None:
             return "light, but no spot found"

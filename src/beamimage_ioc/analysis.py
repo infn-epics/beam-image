@@ -51,9 +51,8 @@ class Grid:
         return self._blocks(frame).mean(axis=(1, 3), dtype=float)
 
     def saturated(self, frame, level):
-        """Fraction of the pixels looked at that are at `level` or above."""
-        full = (self._blocks(frame) >= level).mean(axis=(1, 3))
-        return float(full[self.mask].mean())
+        """For each reduced pixel, the fraction of its pixels that are at `level` or above."""
+        return (self._blocks(frame) >= level).mean(axis=(1, 3))
 
 
 def background(light):
@@ -146,8 +145,14 @@ class Result:
 
 
 def analyse(frame, grid, camera=None, dark=None, saturation=255, min_signal=8.0):
-    """camera: the Gauss of the camera's own statistics. dark: a reduced image to subtract."""
+    """camera: the Gauss of the camera's own statistics. dark: a reduced image to subtract.
+
+    Saturated pixels are left out of the fit, and the virtual images are cut where the camera saturates.
+    """
     reduced, m = grid.reduce(frame), grid.mask
+    full = grid.saturated(frame, saturation)
+    top = saturation - (dark if dark is not None else 0.0)
+    good = m & (full == 0)
     if dark is not None:
         reduced = reduced - dark
     level, noise = background(reduced[m])
@@ -157,13 +162,13 @@ def analyse(frame, grid, camera=None, dark=None, saturation=255, min_signal=8.0)
     beam = peak > max(min_signal, 6 * noise)
     models = {"CAM": camera} if camera and camera.valid() else {}
     if beam:
-        found = fit(signal, grid.gx[m], grid.gy[m], grid.binning)
+        found = fit(real[good], grid.gx[good], grid.gy[good], grid.binning)
         if found:
             models["FIT"] = found
     images, matches = {}, {}
     for name, g in models.items():
         shape = g.image(grid.gx, grid.gy) * m
-        images[name] = shape * scale(signal, shape[m])
+        images[name] = np.minimum(shape * scale(real[good], shape[good]), np.maximum(top - level, 0)) * m
         matches[name] = match(signal, images[name][m], noise) if beam else 0.0
     return Result(real, noise, peak, float(signal.sum()) * grid.binning ** 2, beam,
-                  grid.saturated(frame, saturation), models, images, matches)
+                  float(full[m].mean()), models, images, matches)

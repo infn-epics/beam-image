@@ -38,7 +38,7 @@ All the parameters: `pyioc docs --spec src/beamimage_ioc/pyioc.yaml`.
 
 1. The image is averaged in blocks (4 x 4 by default), and everything outside the aperture is left out.
 2. The background is the median of the aperture, so the beam must fill less than half of it.
-3. `FIT` is a least squares Gaussian fit. `CAM` is the areaDetector statistics plugin: it uses **every** pixel of the
+3. `FIT` is a least squares Gaussian fit that leaves out saturated pixels. `CAM` is the areaDetector statistics plugin: it uses **every** pixel of the
    sensor above its threshold, so reflections, background and halo change it.
 4. `MATCH` is the light the real and the virtual image share, over all the light of the two. 100 % is a perfect
    Gaussian with the right numbers. The message changes at 70 %: a first guess, to be checked on real beam.
@@ -56,7 +56,8 @@ All the parameters: `pyioc docs --spec src/beamimage_ioc/pyioc.yaml`.
 | `FRAME`, `AGE`, `SYNC` | image number, seconds since the last new one, image and statistics of the same frame |
 | `DARK:TAKE`, `DARK:USE`, `DARK:MSG` | dark image to subtract, kept in memory until the IOC restarts |
 
-Positions and sizes are in sensor pixels, or in mm when `um_per_px` is set. The numbers always describe the image
+Positions and sizes are in sensor pixels, or in mm when `um_per_px` is set. That is the size of a pixel **on the
+screen**, not the one of the sensor: divide a known length on the screen by its pixels in the image. The numbers always describe the image
 shown: with `CAMERA STOPPED` or `SCREEN OUT` that is not the beam of now.
 
 ## Test

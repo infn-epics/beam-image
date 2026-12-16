@@ -59,6 +59,14 @@ def test_saturated_pixels_are_counted():
     assert 0.02 < r.saturated < 0.2
 
 
+def test_a_saturated_beam_is_fitted_on_its_sides():
+    """A flat top would make the beam look wider."""
+    r = analyse(frame((600, BEAM)), GRID)
+    f = r.models["FIT"]
+    assert (f.x, f.y, f.sx, f.sy) == pytest.approx((520, 280, 45, 25), abs=0.5)
+    assert r.match["FIT"] > 95 and r.images["FIT"].max() < 255
+
+
 def test_a_dark_image_removes_fixed_light():
     lamp = Gauss(300, 400, 30, 30, 0)
     dark = GRID.reduce(frame((80, lamp)))
