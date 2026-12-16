@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "beamimage-ioc"
+version = "0.1.0"
+description = "Beam image of a screen camera compared with the Gaussian its numbers describe"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "epik8s-pyioc @ https://github.com/infn-epics/epik8s-pyioc/archive/refs/tags/v0.3.1.tar.gz",
+  "softioc>=4.5",
+  "numpy>=1.24",
+  "p4p>=4.2",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+# registers pyioc.yaml so `pyioc-run` finds this IOC by its devtype
+[project.entry-points."epik8s.pyioc"]
+beamimage = "beamimage_ioc"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+beamimage_ioc = ["pyioc.yaml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

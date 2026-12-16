@@ -1,0 +1,7 @@
+# A values.yaml-style IOC entry for local runs, with tests/fake_camera.py:
+#   pyioc-run example.yaml --check     (validate and show the resolved instance)
+devtype: beamimage
+iocname: beamimage-test
+iocprefix: TEST:BEAM
+devices:
+  - {name: SCN01, pv: "SIM:CAM", inserted_pv: "SIM:IN", aperture_x: 1008, aperture_y: 596, aperture_r: 500}

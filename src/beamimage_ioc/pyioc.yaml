@@ -1,0 +1,32 @@
+# epik8s-pyioc support definition: the parameters a values.yaml IOC entry may set.
+# Check it with `pyioc check --spec <this file>`; document it with `pyioc docs`.
+pyioc: 1
+name: beamimage
+description: Beam image of a screen camera compared with the Gaussian its centroid and sigmas describe
+devgroup: diag
+image: ghcr.io/infn-epics/beam-image
+version: 0.1.0
+docs: https://github.com/infn-epics/beam-image
+entrypoint: beamimage_ioc.ioc:run
+protocols: [ca, pva]
+parameters:
+  period: {type: float, default: 0.5, min: 0.2, max: 60, unit: s, description: Time between two images read from the camera}
+  stale: {type: float, default: 5.0, min: 1, max: 3600, unit: s, description: Without a new image for this long the camera counts as stopped}
+  min_signal: {type: float, default: 8.0, min: 0, description: Peak above the background (counts) below which there is no beam}
+  image_suffix: {type: string, default: ":PVA:OUTPUT", description: "Image PV (NTNDArray, PV Access), after the camera's `pv`"}
+  stats_suffix: {type: string, default: ":Stats1", description: "areaDetector statistics plugin, after the camera's `pv`"}
+devices:                         # the cameras
+  multiple: true
+  prefix: "{iocprefix}:{name}:"
+  single_prefix: "{iocprefix}:{name}:"
+  parameters:
+    pv: {type: string, required: true, description: PV prefix of the camera, example: "LEL:SCN01:CAM01"}
+    inserted_pv: {type: string, default: "", description: "PV that is 1 when the screen is in the beam. Without it this is not checked", example: "LEL:SCN01:MOT01.HLS"}
+    width: {type: int, default: 1920, min: 16, unit: px, description: Width of the camera image}
+    height: {type: int, default: 1200, min: 16, unit: px, description: Height of the camera image}
+    binning: {type: int, default: 4, min: 1, max: 32, description: Pixels averaged into one on each side}
+    aperture_x: {type: float, default: 0, unit: px, description: Centre of the round part of the image to look at}
+    aperture_y: {type: float, default: 0, unit: px, description: Centre of the round part of the image to look at}
+    aperture_r: {type: float, default: 0, min: 0, unit: px, description: Its radius; 0 looks at the whole image}
+    um_per_px: {type: float, default: 0, min: 0, description: "Size of a pixel on the screen (um); 0 when not calibrated: sizes in pixels"}
+    saturation: {type: float, default: 255, min: 1, description: Counts of a saturated pixel (255 for 8 bits)}
