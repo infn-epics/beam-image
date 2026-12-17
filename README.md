@@ -30,6 +30,9 @@ The virtual image can be made from either of two sets of numbers:
 | `CAM` | the camera's own statistics plugin, as other applications read them |
 | `FIT` | a Gaussian fitted by this IOC, only inside the screen and without the saturated pixels |
 
+The virtual image starts from `FIT`, the closer description of the spot; `MODEL` = `CAMERA` shows what the camera's
+statistics say instead. Both sets of numbers and both matches are always published.
+
 ## How it works
 
 ```
@@ -376,7 +379,7 @@ The complete list, from the code: `pyioc docs --spec src/beamimage_ioc/pyioc.yam
 | PV | Meaning |
 |---|---|
 | `STATUS`, `MSG` | state of the screen, see below, and a short explanation |
-| `MODEL` | what the virtual image is made of: `CAMERA` or `FIT` (writable) |
+| `MODEL` | what the virtual image is made of: `FIT` (at start) or `CAMERA` (writable) |
 | `REAL`, `VIRTUAL`, `DIFF` | the images, `WIDTH` x `HEIGHT`, 8 bits, on one brightness scale. `DIFF` is 128 where they are equal, more where the real one is brighter |
 | `PROF:X`, `PROF:REAL_X`, `PROF:VIRTUAL_X` (and `Y`) | projections of the two images, and their axis |
 | `CAM:*`, `FIT:*` | `X`, `Y` (centroid), `SX`, `SY` (sigmas), `TILT` (deg), `MATCH` (%) |

@@ -235,7 +235,7 @@ class Screen:
         self.rec = {}
         self._in("STATUS", builder.mbbIn, *STATES, initial_value=DISCONNECTED)
         self._in("MSG", builder.stringIn, initial_value="starting")
-        self.model = builder.mbbOut(n + "MODEL", "CAMERA", "FIT", initial_value=0, on_update=self._again,
+        self.model = builder.mbbOut(n + "MODEL", "CAMERA", "FIT", initial_value=1, on_update=self._again,
                                     DESC="Numbers the virtual image is made of")
         self._in("REAL", builder.WaveformIn, initial_value=pixels)
         self._in("VIRTUAL", builder.WaveformIn, initial_value=pixels)
