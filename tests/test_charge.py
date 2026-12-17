@@ -178,3 +178,29 @@ def test_camera_tiff_borrowed_and_given_back():
     with pytest.raises(TiffError, match="cannot write in /x/"):
         CameraTiff(nowhere, "P:", timeout=0.3).prepare("/x")
     assert ("FilePath", "/old/") in nowhere.puts, "given back when it cannot write"
+
+
+# ELI's dipole, as config/iocs/calculation of epik8s-eli: field integral measured up and down
+ELI_I = [12, 24, 36, 48, 60, 72, 84, 96, 108, 120, 125, 130, 135, 140, 145, 150, 155, 150, 145, 140, 135, 130, 125, 120,
+         108, 96, 84, 72, 60, 48, 36, 24, 12]
+ELI_B = [0.0200, 0.0382, 0.0568, 0.0755, 0.0943, 0.1130, 0.1316, 0.1499, 0.1678, 0.1852, 0.1921, 0.1989, 0.2057,
+         0.2122, 0.2185, 0.2246, 0.2304, 0.2255, 0.2203, 0.2148, 0.2091, 0.2029, 0.1962, 0.1893, 0.1714, 0.1531, 0.1346,
+         0.1159, 0.0971, 0.0783, 0.0594, 0.0405, 0.0215]
+
+
+def test_calibration_as_the_calculation_ioc():
+    from beamimage_ioc.spectro import Calibration
+    cal = Calibration({"angle_deg": 24, "c": 300, "mass_mev": 0.511,
+                       "calibration": {"current": ELI_I, "int_b": ELI_B, "method": "ratio"}})
+    assert cal.k == pytest.approx(np.mean(np.array(ELI_B) / np.array(ELI_I)))
+    # the SCN06 procedure of 16 Dec 2026: E_KIN 107.8 MeV at 96.1 A (about 1.123 MeV/A)
+    assert cal.kinetic(cal.momentum(96.1)) == pytest.approx(107.8, abs=0.2)
+    assert cal.current(cal.int_b(96.1)) == pytest.approx(96.1)
+    interp = Calibration({"angle_deg": 24, "calibration": {"current": ELI_I, "int_b": ELI_B, "method": "interp"}})
+    assert interp.int_b(150) == pytest.approx((0.2246 + 0.2255) / 2)       # up and down averaged
+    assert interp.current(interp.int_b(97.3)) == pytest.approx(97.3)
+    assert interp.int_b(-60) == pytest.approx(-interp.int_b(60))
+    for bad in ({}, {"angle_deg": 24}, {"angle_deg": 24, "calibration": {"current": [1, 2], "int_b": [1]}},
+                {"angle_deg": 24, "calibration": {"current": [1, 2], "int_b": [1, 2], "method": "spline"}}):
+        with pytest.raises(ValueError):
+            Calibration(bad)

@@ -89,6 +89,7 @@ class Scan:
     def __init__(self, ioc, screens, channels):
         self.ioc, self.screens, self.channels = ioc, screens, channels
         self.stop, self.thread = threading.Event(), None
+        self.movers = []        # spectrometers: they move a dipole too
         n, names = "SCAN:", [s.name for s in screens]
         if len(names) <= 16:
             self.screen = builder.mbbOut(n + "SCREEN", *names, initial_value=0, DESC="Screen measuring the beam")
@@ -138,6 +139,9 @@ class Scan:
             return
         if not self.ioc.scan_enable:
             self.msg.set("scans disabled: scan_enable in values")
+            return
+        if any(m.running() for m in self.movers):
+            self.msg.set("a spectrometer is centring the spot")
             return
         self.stop.clear()
         # at once, before the thread: nobody reads the last scan's state, step or results as this one's

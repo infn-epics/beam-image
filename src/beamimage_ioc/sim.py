@@ -19,6 +19,7 @@ Faults are injected by PV: ``SIM:<magnet>:FAULT`` (OFF, INTERLOCK, NO ANSWER, ST
 (NO BEAM, SATURATED, CAMERA STOPPED, CAMERA OFF). Each simulated camera has a TIFF plugin that writes real files, for
 scans that save images: in simulation they are written by this IOC, where it runs.
 """
+import math
 import os
 import threading
 import time
@@ -28,6 +29,7 @@ import numpy as np
 from softioc import builder
 
 from .analysis import Gauss
+from .spectro import Calibration
 from .tiff import STRINGS, write_tiff
 
 NAN = float("nan")
@@ -154,6 +156,14 @@ class Screen:
         self.charge, self.jitter = _number(sim, "charge", 100), _number(sim, "charge_jitter", 0.02)
         # (magnet, its response on this screen)
         self.magnets = [(magnets[e["name"]], e.get("sim") or {}) for e in conf.elements]
+        # a spectrometer screen with a beam energy: x follows the dipole through the calibration, sigma x the spread
+        spec = getattr(conf, "spectrometer", None) or {}
+        self.spectro = None
+        if spec and sim.get("energy") is not None:
+            cal = Calibration(spec)
+            e, m = float(sim["energy"]), cal.mass
+            self.spectro = (cal, magnets[spec["dipole"]], math.sqrt((e + m) ** 2 - m * m), float(spec["x0"]),
+                            float(spec["dispersion"]), _number(sim, "energy_spread", 0.0))
         self.fault, self.frame, self.stopped_at, self.cache = 0, 0, None, (None, None)
         n = f"SIM:{self.name}:"
         inserted = bool(sim.get("inserted", first))
@@ -177,7 +187,14 @@ class Screen:
     def beam(self):
         """The Gaussian on this screen with the magnets where their readbacks are."""
         x, y, sx2, sy2 = self.x, self.y, self.sx ** 2, self.sy ** 2
+        if self.spectro:
+            cal, dipole, p, x0, dispersion, spread = self.spectro
+            p0 = cal.momentum(dipole.rb)
+            x = x0 + dispersion * (p / p0 - 1) if p0 > 0 else -1e6     # dipole off: not on this line at all
+            sx2 += (dispersion * spread) ** 2
         for magnet, response in self.magnets:
+            if self.spectro and magnet is self.spectro[1]:
+                continue
             i, i0 = magnet.rb, _number(response, "i0", magnet.i0)
             x += _number(response, "dx", 0.0) * (i - i0)
             y += _number(response, "dy", 0.0) * (i - i0)

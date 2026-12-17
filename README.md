@@ -188,6 +188,57 @@ IOC's file system. For each scan:
 
 In simulation the images are written by the IOC itself, where it runs.
 
+## Spectrometer
+
+A screen after a dipole measures the beam's energy: give it a `spectrometer`. Everything is explicit in the
+configuration, so any dipole and screen can be used:
+
+```yaml
+        - name: SCN06
+          ...
+          spectrometer:
+            dipole: DIP01              # one of this screen's elements: its readback, and the setpoint CENTER moves
+            angle_deg: 24              # bending angle of the line the screen is on
+            calibration:               # field integral against current: k [T m/A], or a measured table
+              current: [12, 24, 36]    # A
+              int_b: [0.0200, 0.0382, 0.0568]   # T m
+              method: ratio            # ratio: int_b = mean(int_b / current) * I; interp: interpolated (saturation)
+            mass_mev: 0.511
+            c: 300                     # MeV/c per T m: 299.792458 (default), or as a formula rounds it
+            x0: 1109                   # where the reference trajectory lands (FIT:X units: px if not calibrated)
+            dispersion: -23500         # spot shift for a relative momentum change of 1 (100 %), signed
+            sigma0: 0                  # spot size with no energy spread, taken out of the spread (optional)
+            tolerance: 10              # CENTER: centred within this, from x0
+            max_step: 1                # CENTER: largest dipole move at once (A)
+            settle: 2                  # CENTER: wait after each move (s)
+```
+
+From the dipole's readback the IOC knows the momentum of the reference trajectory, p0 = c * int_b / angle, and its
+kinetic energy E0. From the spot:
+
+- `DELTA` = (FIT:X - x0) / dispersion, the beam's relative momentum deviation from p0;
+- `P`, `E`: the beam's momentum p0 * (1 + delta) and kinetic energy, from the centroid;
+- `E_PEAK`: the energy at the maximum of the X profile, the most frequent one (differs from `E` for a skewed spectrum);
+- `SPREAD`, `SPREAD_MEV`: the rms energy spread, from sigma x: sigma_delta = sqrt(sigma_x^2 - sigma0^2) / |dispersion|;
+- `I_CENTER`: the dipole current that would put the spot on x0 (keeps int_b proportional to the beam's momentum).
+
+`SPEC:CENTER` moves **only the dipole**, in steps of at most `MAX_STEP` with `SETTLE` after each, until the spot is
+within `TOL` of x0. As a scan: it needs `scan_enable`, everything that blocks a scan blocks it, a fault or `STOP` puts
+the dipole back; a scan and a centring never run together.
+
+| PV (`<iocprefix>:<screen>:SPEC:`) | |
+|---|---|
+| `I`, `INT_B`, `P0`, `E0` | dipole readback, its field integral, momentum and kinetic energy of the centre |
+| `DELTA`, `P`, `E`, `E_PEAK` | the beam: deviation (%), momentum, energy from the centroid and at the profile's peak |
+| `SPREAD`, `SPREAD_MEV` | rms energy spread, relative (%) and in MeV |
+| `I_CENTER` | dipole current centring the spot |
+| `CENTER`, `STOP`, `STATE`, `MSG` | centre with the dipole; `IDLE`, `RUNNING`, `DONE`, `STOPPED`, `FAILED`; why |
+| `TOL`, `MAX_STEP`, `SETTLE` | writable, start from the configuration |
+| `X0`, `DISPERSION` | from the configuration |
+
+In simulation a spectrometer screen with `sim: {energy: <MeV>, energy_spread: <relative rms>}` puts the spot where
+the calibration says, and widens it by the spread.
+
 ## Simulation
 
 With `simulate: true` the IOC simulates, by itself, everything it would read or move: cameras, screen motors, charge,
@@ -303,6 +354,7 @@ For each screen (an entry of `devices`):
 | `um_per_px` | 0 | size of a pixel on the screen, in um. 0: results in pixels |
 | `saturation` | 255 | counts of a saturated pixel: 255 for 8 bits, 4095 for 12 |
 | `charge_pv` | none | PV of the charge of a shot reaching the screen |
+| `spectrometer` | none | energy and energy spread, and centring with the dipole: see [Spectrometer](#spectrometer) |
 | `path_pv`, `path_min`, `path_max` | none, -1e30, 1e30 | the beam can reach the screen only while this PV is in range, e.g. a dipole's readback |
 | `sim` | none | the beam on this screen when simulating: see [Simulation](#simulation) |
 | `charge_scale`, `charge_egu` | 1, `pC` | factor from `charge_pv` to `charge_egu` (negative to change the sign), and that unit |
@@ -388,6 +440,7 @@ pyioc-run example.yaml --check           # validate a configuration and show it 
 | `src/beamimage_ioc/analysis.py` | background, fit, virtual image and match; only numpy, no EPICS |
 | `src/beamimage_ioc/ioc.py` | reading the camera, records and status, active screen, charge, magnets |
 | `src/beamimage_ioc/scan.py` | automatic scans, what blocks them, their fits |
+| `src/beamimage_ioc/spectro.py` | spectrometer: dipole calibration, energy, spread, centring |
 | `src/beamimage_ioc/tiff.py` | saving a scan's images through the camera's TIFF plugin; index.csv |
 | `src/beamimage_ioc/sim.py` | the simulation: cameras, motors, charge, power supplies, faults |
 | `src/beamimage_ioc/pyioc.yaml` | parameters, as epik8s-pyioc validates them |

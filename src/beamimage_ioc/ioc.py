@@ -26,6 +26,7 @@ from softioc import asyncio_dispatcher, builder, softioc
 from .analysis import Gauss, Grid, analyse
 from .scan import Scan
 from .sim import Simulator
+from .spectro import Spectrometer
 
 NAN = float("nan")
 DISCONNECTED, WRONG_SIZE, STOPPED, SCREEN_OUT, NO_LIGHT, SATURATED, LIGHT = range(7)
@@ -671,6 +672,8 @@ def run(instance):
     active = Active(screens, instance.period)
     monitor = Monitor(context, dispatcher, sim)
     scan = Scan(instance, screens, monitor)
+    spectrometers = [Spectrometer(s, scan, monitor, instance) for s in screens if getattr(s.conf, "spectrometer", None)]
+    scan.movers = spectrometers         # a scan does not start while one of them centres the spot, nor the reverse
     builder.LoadDatabase()
     softioc.iocInit(dispatcher)     # pyioc-run writes <config_dir>/pvlist.txt after it
     print(f"charge kept in {store.path}" if store.path else "charge not kept across restarts: no autosave_dir",
@@ -682,6 +685,7 @@ def run(instance):
     threads = [threading.Thread(target=s.run, name=s.name, daemon=True) for s in screens]
     threads.append(threading.Thread(target=active.run, name="ACTIVE", daemon=True))
     threads.append(threading.Thread(target=scan.watch, name="scan-ready", daemon=True))
+    threads += [threading.Thread(target=sp.run, name=f"{sp.screen.name}-spec", daemon=True) for sp in spectrometers]
     if store.path:
         threads.append(threading.Thread(target=store.run, args=(screens,), name="charge", daemon=True))
     if sim:
