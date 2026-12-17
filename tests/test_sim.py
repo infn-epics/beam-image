@@ -289,8 +289,9 @@ def test_spectrometer(ioc):
     put(ioc, "SIM:DIP01:CURRENT_SP", 10.6)
     try:
         assert wait(lambda: get(ioc, "SIM:DIP01:CURRENT_RB") == pytest.approx(10.6, abs=0.01))
-        assert wait(lambda: state(ioc, "SCN03:STATUS") == "LIGHT" and get(ioc, "SCN03:FIT:X") < 100)
+        assert wait(lambda: state(ioc, "SCN03:STATUS") == "LIGHT" and get(ioc, "SCN03:FIT:X") < 200)
         time.sleep(1.5)
+        assert get(ioc, "SCN03:UNITS") == "mm"
         assert get(ioc, "SCN03:SPEC:E0") == pytest.approx(cal.kinetic(cal.momentum(10.6)), rel=1e-4)
         assert get(ioc, "SCN03:SPEC:E") == pytest.approx(11.31, abs=0.03)
         assert get(ioc, "SCN03:SPEC:E_PEAK") == pytest.approx(11.31, abs=0.06)
@@ -299,7 +300,7 @@ def test_spectrometer(ioc):
         start(ioc, "SCN03:SPEC:CENTER", "SCN03:SPEC:STATE")
         assert wait(lambda: state(ioc, "SCN03:SPEC:STATE") == "DONE", timeout=60), get(ioc, "SCN03:SPEC:MSG")
         assert get(ioc, "SIM:DIP01:CURRENT_SP") == pytest.approx(11.0, abs=0.02), "only the dipole, to the centre"
-        assert wait(lambda: abs(get(ioc, "SCN03:FIT:X") - 160) <= 1.5)
+        assert wait(lambda: abs(get(ioc, "SCN03:FIT:X") - 320) <= 3)
         assert get(ioc, "SCN03:SPEC:E") == pytest.approx(get(ioc, "SCN03:SPEC:E0"), abs=0.02)
     finally:
         put(ioc, "SIM:DIP01:CURRENT_SP", 0)

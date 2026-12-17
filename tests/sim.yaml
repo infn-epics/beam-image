@@ -37,9 +37,11 @@ devices:
     width: 320
     height: 200
     binning: 2
-    # a spectrometer: 1 % of momentum is 20 px; the beam has 11.31 MeV (centred at DIP01 11 A), 0.5 % spread
-    spectrometer: {dipole: DIP01, angle_deg: 24, calibration: {k: 0.0015}, x0: 160, dispersion: -2000, sigma0: 15,
-                   tolerance: 1.5, max_step: 0.3, settle: 0.4}
+    # calibrated, 2 mm a pixel: FIT and the spectrometer numbers in mm, the simulated picture still in pixels
+    um_per_px: 2000
+    # a spectrometer: 1 % of momentum is 20 px (40 mm); the beam has 11.31 MeV (centred at DIP01 11 A), 0.5 % spread
+    spectrometer: {dipole: DIP01, angle_deg: 24, calibration: {k: 0.0015}, x0: 320, dispersion: -4000, sigma0: 30,
+                   tolerance: 3, max_step: 0.3, settle: 0.4}
     sim: {sx: 15, sy: 10, inserted: false, energy: 11.31, energy_spread: 0.005}
     elements:
       - {name: DIP01, pv: "LEL:MAG:DPSU01:DIP01", type: dip, min: 0, max: 20, sim: {i0: 0, ramp: 20}}

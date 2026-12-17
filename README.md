@@ -241,7 +241,7 @@ configuration, so any dipole and screen can be used:
               method: ratio            # ratio: int_b = mean(int_b / current) * I; interp: interpolated (saturation)
             mass_mev: 0.511
             c: 300                     # MeV/c per T m: 299.792458 (default), or as a formula rounds it
-            x0: 1109                   # where the reference trajectory lands (FIT:X units: px if not calibrated)
+            x0: 1109                   # where the reference trajectory lands (FIT:X units: mm with um_per_px, else px)
             dispersion: -23500         # spot shift for a relative momentum change of 1 (100 %), signed
             sigma0: 0                  # spot size with no energy spread, taken out of the spread (optional)
             tolerance: 10              # CENTER: centred within this, from x0
@@ -388,7 +388,7 @@ For each screen (an entry of `devices`):
 | `width`, `height` | 1920, 1200 | size of the camera image. Another size gives `WRONG SIZE` |
 | `binning` | 4 | pixels averaged into one, on each side |
 | `aperture_x`, `aperture_y`, `aperture_r` | whole image | circle to look at, in pixels of the camera image |
-| `um_per_px` | 0 | size of a pixel on the screen, in um. 0: results in pixels |
+| `um_per_px` | 0 | size of a pixel on the screen, in um: positions and sizes in mm. 0: results in pixels. A spectrometer's `x0`, `dispersion`, `sigma0` and `tolerance` are in the same units; the simulator still draws in pixels |
 | `saturation` | 255 | counts of a saturated pixel: 255 for 8 bits, 4095 for 12 |
 | `charge_pv` | none | PV of the charge of a shot reaching the screen |
 | `spectrometer` | none | energy and energy spread, and centring with the dipole: see [Spectrometer](#spectrometer) |

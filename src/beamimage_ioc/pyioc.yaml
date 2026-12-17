@@ -5,7 +5,7 @@ name: beamimage
 description: Beam image of a screen camera compared with the Gaussian its centroid and sigmas describe
 devgroup: diag
 image: ghcr.io/infn-epics/beam-image
-version: 0.4.0
+version: 0.4.1
 docs: https://github.com/infn-epics/beam-image
 entrypoint: beamimage_ioc.ioc:run
 protocols: [ca, pva]

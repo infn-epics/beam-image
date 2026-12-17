@@ -162,8 +162,10 @@ class Screen:
         if spec and sim.get("energy") is not None:
             cal = Calibration(spec)
             e, m = float(sim["energy"]), cal.mass
-            self.spectro = (cal, magnets[spec["dipole"]], math.sqrt((e + m) ** 2 - m * m), float(spec["x0"]),
-                            float(spec["dispersion"]), _number(sim, "energy_spread", 0.0))
+            # x0 and dispersion are in FIT:X units: mm when the screen is calibrated, the picture is drawn in pixels
+            k = (getattr(conf, "um_per_px", 0) or 0) / 1000 or 1.0
+            self.spectro = (cal, magnets[spec["dipole"]], math.sqrt((e + m) ** 2 - m * m), float(spec["x0"]) / k,
+                            float(spec["dispersion"]) / k, _number(sim, "energy_spread", 0.0))
         self.fault, self.frame, self.stopped_at, self.cache = 0, 0, None, (None, None)
         n = f"SIM:{self.name}:"
         inserted = bool(sim.get("inserted", first))
