@@ -251,6 +251,14 @@ def test_camera_images_saved_from_the_panel(ioc, tmp_path):
     rows = (day / "index.csv").read_text().splitlines()
     assert rows[0].startswith("time,screen,status,x,y") and ",SCN01,LIGHT," in rows[1] and "HCOR01=" in rows[1]
     put(ioc, "SCN01:SNAP:SHOTS", 1)
+    put(ioc, "SCN01:SNAP:NAME", "laser off/2")          # a name of one's own; the slash becomes _
+    t = time.time()
+    put(ioc, "SCN01:SNAP", 1)
+    assert wait(lambda: get(ioc, "SCN01:SNAP:STATE").timestamp >= t - 0.01 and state(ioc, "SCN01:SNAP:STATE") == "DONE",
+                timeout=30), get(ioc, "SCN01:SNAP:MSG")
+    named = sorted(f.name for f in day.glob("laser_off_2_*.tiff"))
+    assert len(named) == 1 and named[0].endswith("_001.tiff"), sorted(f.name for f in day.iterdir())
+    put(ioc, "SCN01:SNAP:NAME", "SCN01")
 
 
 def test_tiff_that_cannot_be_written_blocks_the_scan(ioc):
@@ -261,10 +269,13 @@ def test_tiff_that_cannot_be_written_blocks_the_scan(ioc):
         for k, v in (("SCREEN", 0), ("ELEMENT", "QUAD01"), ("FROM", 8), ("TO", 16), ("STEPS", 3)):
             put(ioc, "SCAN:" + k, v)
         assert wait(lambda: get(ioc, "SCAN:READY") == 1), get(ioc, "SCAN:BLOCK")
+        written = get(ioc, "SIM:QUAD01:CURRENT_SP").timestamp
         start(ioc)
         assert wait(lambda: state(ioc, "SCAN:STATE") == "FAILED", timeout=30), get(ioc, "SCAN:MSG")
-        assert get(ioc, "SCAN:MSG").startswith("camera cannot write in /beam-image-test-not-writable")
+        msg = get(ioc, "SCAN:MSG")
+        assert msg.startswith("camera cannot write in /beam-image-test-not-writable/") and msg.endswith("_QUAD01/"), msg
         assert get(ioc, "SIM:QUAD01:CURRENT_SP") == 10.0, "nothing was moved"
+        assert get(ioc, "SIM:QUAD01:CURRENT_SP").timestamp == written, "nor written"
     finally:
         put(ioc, "SCAN:TIFF", 0)
 
@@ -297,6 +308,30 @@ def test_spectrometer(ioc):
     assert wait(lambda: get(ioc, "ACTIVE:NAME") == "SCN01" and state(ioc, "SCN01:STATUS") == "LIGHT")
 
 
+def test_spectrometer_on_a_saturated_spot(ioc):
+    """Saturated: energy and centring still work (the fit leaves the saturated pixels out); the spread is flagged."""
+    put(ioc, "SIM:SCN01:IN", 0)
+    put(ioc, "SIM:SCN03:IN", 1)
+    put(ioc, "SIM:DIP01:CURRENT_SP", 10.6)
+    try:
+        assert wait(lambda: get(ioc, "SIM:DIP01:CURRENT_RB") == pytest.approx(10.6, abs=0.01))
+        put(ioc, "SIM:SCN03:FAULT", "SATURATED")
+        assert wait(lambda: state(ioc, "SCN03:STATUS") == "SATURATED")
+        time.sleep(1.5)
+        assert get(ioc, "SCN03:SPEC:E") == pytest.approx(11.31, abs=0.05)
+        assert get(ioc, "SCN03:SPEC:SPREAD").severity == 1, "the spread of a saturated spot is not reliable"
+        assert get(ioc, "SCN03:SPEC:E").severity == 0
+        start(ioc, "SCN03:SPEC:CENTER", "SCN03:SPEC:STATE")
+        assert wait(lambda: state(ioc, "SCN03:SPEC:STATE") == "DONE", timeout=60), get(ioc, "SCN03:SPEC:MSG")
+        assert get(ioc, "SIM:DIP01:CURRENT_SP") == pytest.approx(11.0, abs=0.05)
+    finally:
+        put(ioc, "SIM:SCN03:FAULT", "NONE")
+        put(ioc, "SIM:DIP01:CURRENT_SP", 0)
+        put(ioc, "SIM:SCN03:IN", 0)
+        put(ioc, "SIM:SCN01:IN", 1)
+    assert wait(lambda: get(ioc, "ACTIVE:NAME") == "SCN01" and state(ioc, "SCN01:STATUS") == "LIGHT")
+
+
 def test_spectrometer_refuses_and_puts_back(ioc):
     """A fault while centring stops it and puts DIP01 back; with the spot gone it does not start."""
     put(ioc, "SIM:SCN01:IN", 0)
@@ -313,9 +348,11 @@ def test_spectrometer_refuses_and_puts_back(ioc):
         put(ioc, "SIM:DIP01:FAULT", "NONE")
         put(ioc, "SIM:SCN03:FAULT", "NO BEAM")
         assert wait(lambda: state(ioc, "SCN03:STATUS") == "NO LIGHT")
+        written = get(ioc, "SIM:DIP01:CURRENT_SP").timestamp
         start(ioc, "SCN03:SPEC:CENTER", "SCN03:SPEC:STATE")
         assert wait(lambda: state(ioc, "SCN03:SPEC:STATE") == "FAILED"), get(ioc, "SCN03:SPEC:MSG")
-        assert "no light" in get(ioc, "SCN03:SPEC:MSG")
+        assert "no light" in get(ioc, "SCN03:SPEC:MSG") and "back to" not in get(ioc, "SCN03:SPEC:MSG")
+        assert get(ioc, "SIM:DIP01:CURRENT_SP").timestamp == written, "refused before moving: the dipole not written"
     finally:
         put(ioc, "SIM:SCN03:FAULT", "NONE")
         put(ioc, "SIM:DIP01:FAULT", "NONE")

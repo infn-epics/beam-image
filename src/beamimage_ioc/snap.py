@@ -1,14 +1,16 @@
 """Camera images saved on request, from a screen's panel: <screen>:SNAP.
 
 The camera's own TIFF plugin writes them, full size and raw, as in a scan (tiff.py): it is borrowed, pointed at
-``<SCAN:TIFF:PATH>/snapshots/<YYYYMMDD>/``, writes SNAP:SHOTS images named ``<screen>_<HHMMSS>_NNN.tiff`` and is put
-back as it was. Saving does not need a spot: an image without beam can be wanted too. Beside the images, when this IOC
+``<SCAN:TIFF:PATH>/snapshots/<YYYYMMDD>/``, writes SNAP:SHOTS images named ``<name>_<HHMMSS>_NNN.tiff`` and is put
+back as it was. ``<name>`` is SNAP:NAME, the screen's name until changed (letters, digits, ``-``, ``.`` and ``_``;
+anything else becomes ``_``); the time keeps two saves apart. Saving does not need a spot: an image without beam can be wanted too. Beside the images, when this IOC
 sees the folder, ``index.csv`` gets a row per save: time, the fit, charge, and every magnet of the screen.
 
 Not while a scan is writing TIFF images, nor the reverse: the plugin is one.
 """
 import csv
 import os
+import re
 import threading
 import time
 
@@ -28,6 +30,7 @@ class Snapshot:
         n = screen.name + ":SNAP"
         builder.Action(n, on_update=lambda _: self.start(), DESC="Save camera images now")
         self.shots = builder.longOut(n + ":SHOTS", 1, 100, initial_value=1, DESC="Images saved each time")
+        self.name = builder.stringOut(n + ":NAME", initial_value=screen.name, DESC="Name of the image files")
         self.state = builder.mbbIn(n + ":STATE", *STATES, initial_value=IDLE)
         self.msg = builder.longStringIn(n + ":MSG", initial_value="", length=400, DESC="What happened")
         self.dir = builder.longStringIn(n + ":DIR", initial_value="", length=320, DESC="Folder of the images")
@@ -61,7 +64,8 @@ class Snapshot:
             tiff = CameraTiff(self.channels, s.conf.pv + self.ioc.scan_tiff_plugin + ":", self.ioc.scan_timeout)
             tiff.prepare(folder)
             self.dir.set(tiff.folder)
-            files = tiff.start(f"{s.name}_{time.strftime('%H%M%S', now)}", int(self.shots.get()))
+            files = tiff.start(f"{file_name(self.name.get(), s.name)}_{time.strftime('%H%M%S', now)}",
+                               int(self.shots.get()))
             end = time.monotonic() + self.ioc.scan_timeout
             while not tiff.done():
                 if time.monotonic() > end:
@@ -100,6 +104,12 @@ class Snapshot:
                         *(_num(numbers[k]) for k in ("X", "Y", "SX", "SY")), self.screen.egu,
                         _num(self.screen.values.get("CHARGE")), " ".join(elements),
                         " ".join(os.path.basename(f) for f in files)])
+
+
+def file_name(name, default):
+    """A safe file name: letters, digits, '-', '.', '_'; the default when nothing is left."""
+    name = re.sub(r"[^A-Za-z0-9._-]+", "_", (name or "").strip()).strip("._")
+    return name or default
 
 
 def _num(v):

@@ -341,7 +341,7 @@ def test_pvlist(ioc):
     names |= set("CHARGE CHARGE:ACC CHARGE:SHOTS CHARGE:SINCE CHARGE:RESET".split())
     names |= set("ELEM:JSON ELEM:NAMES ELEM:I ELEM:BAD ELEM:NBAD".split())
     shown = names - {"MODEL", "DARK:TAKE", "DARK:USE", "CHARGE:RESET"}
-    names |= set("SNAP SNAP:SHOTS SNAP:STATE SNAP:MSG SNAP:DIR SNAP:LAST SNAP:FILES".split())
+    names |= set("SNAP SNAP:SHOTS SNAP:NAME SNAP:STATE SNAP:MSG SNAP:DIR SNAP:LAST SNAP:FILES".split())
     expected = {f"TEST:BEAM:{s}:{n}" for s in ("SCN01", "SCN02") for n in names}
     expected |= {f"TEST:BEAM:ACTIVE:{n}" for n in shown | set("MODE SELECT NAME INDEX INSERTED CHARGE:RESET".split())}
     expected |= {"TEST:BEAM:SCAN:" + n for n in (

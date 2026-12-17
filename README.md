@@ -212,14 +212,15 @@ In simulation the images are written by the IOC itself, where it runs.
 
 `<screen>:SNAP` saves the next `SNAP:SHOTS` images of a screen's camera at any moment, from the panel's **Save image**.
 As in a scan, the camera's TIFF plugin writes them, raw and full size, and is put back afterwards: in
-`<SCAN:TIFF:PATH>/snapshots/<yyyymmdd>/` as `<screen>_<hhmmss>_001.tiff`. No spot is needed (an image without beam
+`<SCAN:TIFF:PATH>/snapshots/<yyyymmdd>/` as `<SNAP:NAME>_<hhmmss>_001.tiff`. `SNAP:NAME` is the screen's name
+until changed (letters, digits, `-`, `.`, `_`; anything else becomes `_`); the time keeps two saves apart. No spot is needed (an image without beam
 can be wanted too). When this IOC sees the folder, `index.csv` there gets a row per save: time, screen, status, the
 fit, units, charge, every magnet's readback, the files. Not while a scan writes TIFF images, nor a scan with
 `TIFF` = `YES` while a save runs: the plugin is one.
 
 | PV (`<iocprefix>:<screen>:`) | |
 |---|---|
-| `SNAP`, `SNAP:SHOTS` | save now; images each time, 1 to 100 (writable) |
+| `SNAP`, `SNAP:SHOTS`, `SNAP:NAME` | save now; images each time, 1 to 100; name of the files (writable) |
 | `SNAP:STATE`, `SNAP:MSG` | `IDLE`, `RUNNING`, `DONE`, `FAILED`; what happened |
 | `SNAP:DIR`, `SNAP:LAST`, `SNAP:FILES` | folder, last image, images saved since the IOC started |
 

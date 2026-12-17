@@ -31,7 +31,7 @@ NAN = float("nan")
 MAX_STEPS = 101
 IDLE, RUNNING, DONE, STOPPED, FAILED = range(5)
 STATES = (("IDLE", 0), ("RUNNING", 0), ("DONE", 0), ("STOPPED", 1), ("FAILED", 2))
-LIGHT = 6                       # STATUS of a screen with a usable spot (ioc.LIGHT)
+SATURATED, LIGHT = 5, 6         # STATUS of a screen with a saturated spot, with a usable one (ioc.STATES)
 RESULTS = ("I", "X", "Y", "SX", "SY")
 
 
@@ -194,15 +194,16 @@ class Scan:
         if self.stop.wait(seconds):
             raise Stopped
 
-    def blockers(self, screen, element, moving=False):
+    def blockers(self, screen, element, moving=False, saturated=False):
         """Every reason the scan cannot start (moving=False) or go on (moving=True: the scanned magnet's readback
-        may lag its setpoint). Empty: it can."""
+        may lag its setpoint). Empty: it can. saturated=True: a saturated spot is good enough (only its position
+        is used, and the fit leaves the saturated pixels out)."""
         found = []
         if not self.ioc.scan_enable:
             found.append("scans disabled: scan_enable in values")
         if element is None:
             found.append(f"choose a magnet of {screen.name}")
-        if screen.values["STATUS"] != LIGHT:
+        if screen.values["STATUS"] not in ((LIGHT, SATURATED) if saturated else (LIGHT,)):
             found.append(f"{screen.name}: {screen.values['MSG']}")
         if screen.conf.inserted_pv and screen.inserted is not True:
             found.append(f"{screen.name} is not inserted")
@@ -314,7 +315,7 @@ class Scan:
     def run(self):
         screen = element = start = tiff = None
         status, text = FAILED, ""
-        began, data, readback, others = time.time(), None, [], {}
+        began, data, readback, others, moved = time.time(), None, [], {}, False
         try:
             self.state.set(RUNNING)
             self.msg.set("starting")
@@ -355,6 +356,7 @@ class Scan:
                                        "SIMULATION" if getattr(self.ioc, "simulate", False) else "real"])
             for n, value in enumerate(currents):
                 self.msg.set(f"step {n + 1}/{len(currents)}: {element.name} {value:.4g}")
+                moved = True
                 self.channels.put(sp, float(value))
                 self._reach(screen, element, value)
                 self._wait(self.settle.get())
@@ -386,7 +388,7 @@ class Scan:
         finally:
             if tiff:
                 tiff.restore()
-            if start is not None and (status != DONE or self.restore.get()):
+            if moved and start is not None and (status != DONE or self.restore.get()):     # never written: untouched
                 try:
                     self.channels.put(element.spec["pv"] + self.ioc.element_sp, float(start))
                     text += f", {element.name} back to {start:.4g}" if status != DONE else ", setpoint back"
