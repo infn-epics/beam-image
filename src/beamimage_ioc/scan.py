@@ -140,6 +140,10 @@ class Scan:
             self.msg.set("scans disabled: scan_enable in values")
             return
         self.stop.clear()
+        # at once, before the thread: nobody reads the last scan's state, step or results as this one's
+        self.step.set(0)
+        self.progress.set(0)
+        self.state.set(RUNNING)
         self.thread = threading.Thread(target=self.run, name="scan", daemon=True)
         self.thread.start()
 

@@ -45,12 +45,19 @@ def state(client, pv):
     return v.raw.value.choices[v.raw.value.index]
 
 
+def start(client):
+    """START, and wait until this scan has written its STATE: until then STATE is still the last scan's."""
+    t = time.time()
+    put(client, "SCAN:START", 1)
+    assert wait(lambda: get(client, "SCAN:STATE").timestamp >= t - 0.01, timeout=10), "START not taken"
+
+
 def scan(client, element, first, last, steps=7):
     for k, v in (("SCREEN", 0), ("ELEMENT", element), ("FROM", first), ("TO", last), ("STEPS", steps),
                  ("SETTLE", 0.5), ("SHOTS", 1)):
         put(client, "SCAN:" + k, v)
     assert wait(lambda: get(client, "SCAN:READY") == 1), get(client, "SCAN:BLOCK")
-    put(client, "SCAN:START", 1)
+    start(client)
 
 
 def test_simulated_everything(ioc):
@@ -115,7 +122,7 @@ def test_any_fault_blocks_scans(ioc, pv, fault, blocked):
     put(ioc, pv, fault)
     try:
         assert wait(lambda: get(ioc, "SCAN:READY") == 0 and blocked in get(ioc, "SCAN:BLOCK")), get(ioc, "SCAN:BLOCK")
-        put(ioc, "SCAN:START", 1)
+        start(ioc)
         assert wait(lambda: state(ioc, "SCAN:STATE") == "FAILED"), get(ioc, "SCAN:MSG")
         assert get(ioc, "SIM:QUAD01:CURRENT_SP") == 10.0, "nothing was moved"
     finally:
@@ -153,7 +160,7 @@ def test_scan_saves_tiff_images(ioc, tmp_path):
                      ("SHOTS", 2)):
             put(ioc, "SCAN:" + k, v)
         assert wait(lambda: get(ioc, "SCAN:READY") == 1), get(ioc, "SCAN:BLOCK")
-        put(ioc, "SCAN:START", 1)
+        start(ioc)
         assert wait(lambda: state(ioc, "SCAN:STATE") == "DONE", timeout=90), get(ioc, "SCAN:MSG")
     finally:
         put(ioc, "SCAN:TIFF", 0)
@@ -180,7 +187,7 @@ def test_tiff_that_cannot_be_written_blocks_the_scan(ioc):
         for k, v in (("SCREEN", 0), ("ELEMENT", "QUAD01"), ("FROM", 8), ("TO", 16), ("STEPS", 3)):
             put(ioc, "SCAN:" + k, v)
         assert wait(lambda: get(ioc, "SCAN:READY") == 1), get(ioc, "SCAN:BLOCK")
-        put(ioc, "SCAN:START", 1)
+        start(ioc)
         assert wait(lambda: state(ioc, "SCAN:STATE") == "FAILED", timeout=30), get(ioc, "SCAN:MSG")
         assert get(ioc, "SCAN:MSG").startswith("camera cannot write in /beam-image-test-not-writable")
         assert get(ioc, "SIM:QUAD01:CURRENT_SP") == 10.0, "nothing was moved"
