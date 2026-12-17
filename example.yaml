@@ -4,4 +4,24 @@ devtype: beamimage
 iocname: beamimage-test
 iocprefix: TEST:BEAM
 devices:
-  - {name: SCN01, pv: "SIM:CAM", inserted_pv: "SIM:IN", aperture_x: 1008, aperture_y: 596, aperture_r: 500}
+  ## in beam order: in AUTO, ACTIVE:* shows the first one inserted
+  ## the simulator serves PV Access only; SCN02 reads its charge over Channel Access, from SCN01:CHARGE of this IOC
+  - name: SCN01
+    pv: "SIM:CAM"
+    inserted_pv: "pva://SIM:IN"
+    charge_pv: "pva://SIM:Q"
+    aperture_x: 1008
+    aperture_y: 596
+    aperture_r: 500
+    elements:
+      - {name: Q1, pv: "pva://SIM:Q1", type: quad, s: 1.2, min: 0, max: 20}
+  - name: SCN02
+    pv: "SIM:CAM"
+    inserted_pv: "pva://SIM:IN2"
+    charge_pv: "TEST:BEAM:SCN01:CHARGE"
+    charge_scale: 2
+    um_per_px: 20
+    binning: 8
+    elements:     # HC1 does not exist: "no answer"
+      - {name: Q1, pv: "pva://SIM:Q1", type: quad}
+      - {name: HC1, pv: "pva://SIM:HC1", type: hcor}

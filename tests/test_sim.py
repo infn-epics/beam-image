@@ -1,0 +1,195 @@
+"""The IOC simulating a beamline by itself (tests/sim.yaml): no other process, nothing real read or written."""
+import math
+import subprocess
+import sys
+import time
+
+import numpy as np
+import pytest
+import yaml
+
+pytest.importorskip("softioc")
+from test_ioc import CLIENT, ROOT, SPEC, IOC, _env, stop, wait  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def ioc(tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("sim")
+    config = yaml.safe_load((ROOT / "tests/sim.yaml").read_text())
+    config.update(config_dir=str(tmp), period=0.2, stale=3.0)
+    (tmp / "config.yaml").write_text(yaml.safe_dump(config))
+    port = IOC + 1
+    proc = subprocess.Popen([sys.executable, "-m", "epik8s_pyioc.runner", str(tmp / "config.yaml"), "--spec",
+                             str(SPEC)], env=_env(port), stdin=subprocess.DEVNULL)
+    client = type(CLIENT)("pva", conf={"EPICS_PVA_NAME_SERVERS": f"127.0.0.1:{port}", "EPICS_PVA_ADDR_LIST": "",
+                                       "EPICS_PVA_AUTO_ADDR_LIST": "NO"}, useenv=False)
+    try:
+        assert wait(lambda: client.get("SIMT:BEAM:SCN01:STATUS", timeout=2).raw.value.index == 6, timeout=40), \
+            "the simulated SCN01 never shows the beam"
+        yield client
+        assert proc.poll() is None, "the IOC stopped during the tests"
+    finally:
+        stop(proc)
+
+
+def get(client, pv):
+    return client.get("SIMT:BEAM:" + pv, timeout=2)
+
+
+def put(client, pv, value):
+    client.put("SIMT:BEAM:" + pv, value, timeout=10)
+
+
+def state(client, pv):
+    v = get(client, pv)
+    return v.raw.value.choices[v.raw.value.index]
+
+
+def start(client):
+    """START, and wait until this scan has written its STATE: until then STATE is still the last scan's."""
+    t = time.time()
+    put(client, "SCAN:START", 1)
+    assert wait(lambda: get(client, "SCAN:STATE").timestamp >= t - 0.01, timeout=10), "START not taken"
+
+
+def scan(client, element, first, last, steps=7):
+    for k, v in (("SCREEN", 0), ("ELEMENT", element), ("FROM", first), ("TO", last), ("STEPS", steps),
+                 ("SETTLE", 0.5), ("SHOTS", 1)):
+        put(client, "SCAN:" + k, v)
+    assert wait(lambda: get(client, "SCAN:READY") == 1), get(client, "SCAN:BLOCK")
+    start(client)
+
+
+def test_simulated_everything(ioc):
+    """Every PV points to the simulation, never to the real ones of the configuration."""
+    assert get(ioc, "SIMULATED") == 1
+    elements = __import__("json").loads(get(ioc, "SCN01:ELEM:JSON"))
+    assert [e["pv"] for e in elements] == ["SIMT:BEAM:SIM:HCOR01", "SIMT:BEAM:SIM:QUAD01"]
+    assert wait(lambda: get(ioc, "SCN01:FIT:X") == pytest.approx(320, abs=1))
+    assert wait(lambda: get(ioc, "SCN01:CHARGE") == pytest.approx(80, rel=0.15))
+    assert get(ioc, "SCN02:STATUS").raw.value.index == 3, "SCN02 starts out of the beam"
+    assert get(ioc, "ACTIVE:NAME") == "SCN01"
+
+
+def test_beam_stops_on_the_first_screen(ioc):
+    put(ioc, "SIM:SCN02:IN", 1)
+    try:
+        assert wait(lambda: state(ioc, "SCN02:STATUS") == "NO LIGHT"), "SCN01 is in: nothing reaches SCN02"
+        put(ioc, "SIM:SCN01:IN", 0)
+        assert wait(lambda: state(ioc, "SCN02:STATUS") == "LIGHT" and get(ioc, "ACTIVE:NAME") == "SCN02")
+        assert wait(lambda: get(ioc, "SCN02:FIT:X") == pytest.approx(300, abs=1))
+    finally:
+        put(ioc, "SIM:SCN01:IN", 1)
+        put(ioc, "SIM:SCN02:IN", 0)
+    assert wait(lambda: state(ioc, "SCN01:STATUS") == "LIGHT")
+
+
+def test_magnets_move_the_beam(ioc):
+    """The corrector ramps (4 A/s) and moves the spot 20 px/A; the panel drives it as a real one."""
+    put(ioc, "SIM:HCOR01:CURRENT_SP", 1.0)
+    assert wait(lambda: get(ioc, "SIM:HCOR01:CURRENT_RB") == pytest.approx(1.0, abs=0.01))
+    assert wait(lambda: get(ioc, "SCN01:FIT:X") == pytest.approx(340, abs=1))
+    put(ioc, "SIM:HCOR01:CURRENT_SP", 0.0)
+    assert wait(lambda: get(ioc, "SCN01:FIT:X") == pytest.approx(320, abs=1))
+
+
+def test_scans_on_the_simulation(ioc):
+    scan(ioc, "HCOR01", -1.5, 1.5)
+    assert wait(lambda: state(ioc, "SCAN:STATE") == "DONE", timeout=90), get(ioc, "SCAN:MSG")
+    assert get(ioc, "SCAN:DX_DI") == pytest.approx(20, rel=0.03)
+    scan(ioc, "QUAD01", 8, 16, steps=9)
+    assert wait(lambda: state(ioc, "SCAN:STATE") == "DONE", timeout=90), get(ioc, "SCAN:MSG")
+    assert get(ioc, "SCAN:BEST_X") == pytest.approx(12, abs=0.3), (list(get(ioc, "SCAN:I")[:9]),
+                                                                     list(get(ioc, "SCAN:SX")[:9]))
+    assert math.isnan(get(ioc, "SCAN:BEST_Y")), "the y waist, 6 A, is outside 8..16"
+    assert wait(lambda: get(ioc, "SIM:QUAD01:CURRENT_SP") == 10.0), "setpoint back"
+
+
+@pytest.mark.parametrize("pv, fault, blocked", [
+    ("SIM:QUAD01:FAULT", "INTERLOCK", "QUAD01 state 3"),
+    ("SIM:QUAD01:FAULT", "OFF", "QUAD01 off"),
+    ("SIM:QUAD01:FAULT", "NO ANSWER", "QUAD01 no answer"),
+    ("SIM:HCOR01:FAULT", "OFF", "HCOR01 off"),          # another magnet of the screen blocks too
+    ("SIM:SCN01:FAULT", "SATURATED", "SCN01: saturated"),
+    ("SIM:SCN01:FAULT", "NO BEAM", "SCN01: no light"),
+    ("SIM:SCN01:FAULT", "CAMERA OFF", "SCN01: camera not reachable"),
+])
+def test_any_fault_blocks_scans(ioc, pv, fault, blocked):
+    """Before a scan: READY goes NO and BLOCK says why; START is refused. Then all clear again."""
+    for k, v in (("SCREEN", 0), ("ELEMENT", "QUAD01"), ("FROM", 9), ("TO", 11), ("STEPS", 3)):
+        put(ioc, "SCAN:" + k, v)
+    assert wait(lambda: get(ioc, "SCAN:READY") == 1), get(ioc, "SCAN:BLOCK")
+    put(ioc, pv, fault)
+    try:
+        assert wait(lambda: get(ioc, "SCAN:READY") == 0 and blocked in get(ioc, "SCAN:BLOCK")), get(ioc, "SCAN:BLOCK")
+        start(ioc)
+        assert wait(lambda: state(ioc, "SCAN:STATE") == "FAILED"), get(ioc, "SCAN:MSG")
+        assert get(ioc, "SIM:QUAD01:CURRENT_SP") == 10.0, "nothing was moved"
+    finally:
+        put(ioc, pv, "NONE")
+    assert wait(lambda: get(ioc, "SCAN:READY") == 1, timeout=30), get(ioc, "SCAN:BLOCK")
+
+
+@pytest.mark.parametrize("pv, fault, why", [
+    ("SIM:QUAD01:FAULT", "INTERLOCK", "QUAD01 state 3"),
+    ("SIM:QUAD01:FAULT", "STUCK", "QUAD01 did not reach"),
+    ("SIM:SCN01:FAULT", "CAMERA STOPPED", "SCN01: old image"),
+])
+def test_a_fault_during_a_scan_stops_it(ioc, pv, fault, why):
+    """The scan stops at once, and puts the magnet back."""
+    scan(ioc, "QUAD01", 8, 16, steps=40)
+    assert wait(lambda: get(ioc, "SCAN:STEP") >= 2, timeout=60), get(ioc, "SCAN:MSG")
+    put(ioc, pv, fault)
+    try:
+        assert wait(lambda: state(ioc, "SCAN:STATE") == "FAILED", timeout=30), get(ioc, "SCAN:MSG")
+        assert get(ioc, "SCAN:MSG").startswith(why), get(ioc, "SCAN:MSG")
+        assert get(ioc, "SCAN:MSG").endswith("back to 10"), get(ioc, "SCAN:MSG")
+    finally:
+        put(ioc, pv, "NONE")
+    assert wait(lambda: get(ioc, "SIM:QUAD01:CURRENT_RB") == pytest.approx(10, abs=0.05), timeout=20)
+    assert wait(lambda: get(ioc, "SCAN:READY") == 1, timeout=30), get(ioc, "SCAN:BLOCK")
+
+
+def test_scan_saves_tiff_images(ioc, tmp_path):
+    """The camera's TIFF plugin writes SHOTS images per step in a folder of the scan, with index.csv."""
+    tifffile = pytest.importorskip("tifffile")
+    put(ioc, "SCAN:TIFF:PATH", str(tmp_path))
+    put(ioc, "SCAN:TIFF", 1)
+    try:
+        for k, v in (("SCREEN", 0), ("ELEMENT", "QUAD01"), ("FROM", 8), ("TO", 16), ("STEPS", 3), ("SETTLE", 0.5),
+                     ("SHOTS", 2)):
+            put(ioc, "SCAN:" + k, v)
+        assert wait(lambda: get(ioc, "SCAN:READY") == 1), get(ioc, "SCAN:BLOCK")
+        start(ioc)
+        assert wait(lambda: state(ioc, "SCAN:STATE") == "DONE", timeout=90), get(ioc, "SCAN:MSG")
+    finally:
+        put(ioc, "SCAN:TIFF", 0)
+    folder, = tmp_path.iterdir()
+    assert folder.name.endswith("_SCN01_QUAD01") and get(ioc, "SCAN:TIFF:DIR") == str(folder)
+    images = sorted(f.name for f in folder.glob("*.tiff"))
+    assert images == [f"SCN01_QUAD01_{s:03d}_{i:03d}.tiff" for s in (1, 2, 3) for i in (1, 2)]
+    assert get(ioc, "SCAN:TIFF:FILES") == 6 and get(ioc, "SCAN:TIFF:LAST").endswith("SCN01_QUAD01_003_002.tiff")
+    image = tifffile.imread(folder / images[0])
+    assert image.shape == (400, 640) and image.dtype == np.uint8 and image.max() > 100, "the beam is in it"
+    lines = [line for line in (folder / "index.csv").read_text().splitlines() if not line.startswith("#")]
+    assert lines[0] == "step,setpoint,readback,x,y,sx,sy,units,files"
+    rows = [line.split(",") for line in lines[1:]]
+    assert [float(r[1]) for r in rows] == [8, 12, 16]
+    assert rows[1][8] == "SCN01_QUAD01_002_001.tiff SCN01_QUAD01_002_002.tiff"
+    assert float(rows[1][5]) < float(rows[0][5]), "sigma x smaller at the waist (12)"
+
+
+def test_tiff_that_cannot_be_written_blocks_the_scan(ioc):
+    """A folder the camera cannot write in: the scan does not start, nothing moved."""
+    put(ioc, "SCAN:TIFF:PATH", "/beam-image-test-not-writable")
+    put(ioc, "SCAN:TIFF", 1)
+    try:
+        for k, v in (("SCREEN", 0), ("ELEMENT", "QUAD01"), ("FROM", 8), ("TO", 16), ("STEPS", 3)):
+            put(ioc, "SCAN:" + k, v)
+        assert wait(lambda: get(ioc, "SCAN:READY") == 1), get(ioc, "SCAN:BLOCK")
+        start(ioc)
+        assert wait(lambda: state(ioc, "SCAN:STATE") == "FAILED", timeout=30), get(ioc, "SCAN:MSG")
+        assert get(ioc, "SCAN:MSG").startswith("camera cannot write in /beam-image-test-not-writable")
+        assert get(ioc, "SIM:QUAD01:CURRENT_SP") == 10.0, "nothing was moved"
+    finally:
+        put(ioc, "SCAN:TIFF", 0)

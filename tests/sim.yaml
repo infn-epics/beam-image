@@ -1,0 +1,30 @@
+# The IOC simulating a small beamline by itself (tests/test_sim.py): two screens, a corrector and a quadrupole.
+devtype: beamimage
+iocname: beamimage-sim
+iocprefix: SIMT:BEAM
+simulate: true
+sim_rate: 5
+scan_enable: true
+scan_timeout: 5
+devices:
+  - name: SCN01
+    pv: "LEL:SCN01:CAM01"           # never read: simulated
+    inserted_pv: "LEL:SCN01:MOT01.HLS"
+    charge_pv: "LEL:DIA:FCT01:AI0:CHARGE_FINAL"
+    width: 640
+    height: 400
+    binning: 2
+    sim: {x: 320, y: 200, sx: 30, sy: 20, charge: 80}
+    elements:
+      - {name: HCOR01, pv: "LEL:MAG:CPSU01:HCOR01", type: hcor, min: -2, max: 2, sim: {i0: 0, dx: 20, ramp: 4}}
+      - {name: QUAD01, pv: "LEL:MAG:QPSU01:QUAD01", type: quad, min: 0, max: 20,
+         sim: {i0: 10, waist_x: 12, focus_x: 10, waist_y: 6, focus_y: 4, ramp: 10, noise: 0.002}}
+  - name: SCN02
+    pv: "LEL:SCN02:CAM01"
+    inserted_pv: "LEL:SCN02:MOT01.HLS"
+    width: 640
+    height: 400
+    binning: 2
+    sim: {x: 300, y: 210, sx: 40, sy: 30, inserted: false}
+    elements:
+      - {name: QUAD01, pv: "LEL:MAG:QPSU01:QUAD01", type: quad, sim: {i0: 10, dx: -3}}
