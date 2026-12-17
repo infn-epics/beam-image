@@ -484,6 +484,7 @@ class Active:
     def __init__(self, screens, period):
         self.screens, self.period, self.current = screens, period, None
         self.lock, self.wake = threading.Lock(), threading.Event()
+        self.fixed = set()       # (record, field) this softioc cannot change at runtime
         n, names = "ACTIVE:", [s.name for s in screens]
         self.mode = builder.mbbOut(n + "MODE", "AUTO", "MANUAL", initial_value=self.AUTO,
                                    on_update=lambda _: self.wake.set(), DESC="AUTO: the first screen inserted")
@@ -524,12 +525,23 @@ class Active:
             if screen is self.current:
                 self.rec[key].set(value)
 
+    def _set_field(self, key, field, value):
+        """Units and precision of the screen shown. softioc before 4.7 (the one pip picks next to p4p 4.3) cannot
+        change a field of a waveform at runtime: then that one keeps its first value, said once in the log."""
+        if (key, field) in self.fixed:
+            return
+        try:
+            self.rec[key].set_field(field, value)
+        except Exception as e:
+            self.fixed.add((key, field))
+            print(f"ACTIVE:{key}.{field} cannot change ({e}): stays as at start", flush=True)
+
     def switch(self, screen):
         with self.lock:
             self.current = screen
             for key, fields in screen.fields.items():
                 for field, value in fields.items():
-                    self.rec[key].set_field(field, value)
+                    self._set_field(key, field, value)
             for key, value in screen.values.items():
                 self.rec[key].set(value)
         self.name.set(screen.name)
