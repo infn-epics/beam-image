@@ -84,6 +84,28 @@ def test_beam_stops_on_the_first_screen(ioc):
     assert wait(lambda: state(ioc, "SCN01:STATUS") == "LIGHT")
 
 
+def test_the_dipole_chooses_the_line(ioc):
+    """SCN03 and SCN04 both in after DIP01: the beam, the active screen and the charge go to one of them only."""
+    put(ioc, "SIM:SCN01:IN", 0)
+    put(ioc, "SIM:SCN03:IN", 1)
+    put(ioc, "SIM:SCN04:IN", 1)
+    try:
+        assert wait(lambda: get(ioc, "ACTIVE:NAME") == "SCN04"), "DIP01 at 0: straight on"
+        assert wait(lambda: state(ioc, "SCN04:STATUS") == "LIGHT" and state(ioc, "SCN03:STATUS") == "NO LIGHT")
+        shots3, shots4 = get(ioc, "SCN03:CHARGE:SHOTS"), get(ioc, "SCN04:CHARGE:SHOTS")
+        assert wait(lambda: get(ioc, "SCN04:CHARGE:SHOTS") >= shots4 + 3)
+        assert get(ioc, "SCN03:CHARGE:SHOTS") == shots3, "no charge where the beam is not"
+        put(ioc, "SIM:DIP01:CURRENT_SP", 10)
+        assert wait(lambda: get(ioc, "ACTIVE:NAME") == "SCN03"), "DIP01 on: the bent line"
+        assert wait(lambda: state(ioc, "SCN03:STATUS") == "LIGHT" and state(ioc, "SCN04:STATUS") == "NO LIGHT")
+    finally:
+        put(ioc, "SIM:DIP01:CURRENT_SP", 0)
+        put(ioc, "SIM:SCN03:IN", 0)
+        put(ioc, "SIM:SCN04:IN", 0)
+        put(ioc, "SIM:SCN01:IN", 1)
+    assert wait(lambda: get(ioc, "ACTIVE:NAME") == "SCN01" and state(ioc, "SCN01:STATUS") == "LIGHT")
+
+
 def test_magnets_move_the_beam(ioc):
     """The corrector ramps (4 A/s) and moves the spot 20 px/A; the panel drives it as a real one."""
     put(ioc, "SIM:HCOR01:CURRENT_SP", 1.0)

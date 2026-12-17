@@ -5,7 +5,7 @@ name: beamimage
 description: Beam image of a screen camera compared with the Gaussian its centroid and sigmas describe
 devgroup: diag
 image: ghcr.io/infn-epics/beam-image
-version: 0.2.0
+version: 0.2.1
 docs: https://github.com/infn-epics/beam-image
 entrypoint: beamimage_ioc.ioc:run
 protocols: [ca, pva]
@@ -36,6 +36,9 @@ devices:                         # the cameras
   parameters:
     pv: {type: string, required: true, description: PV prefix of the camera, example: "LEL:SCN01:CAM01"}
     inserted_pv: {type: string, default: "", description: "PV that is 1 when the screen is in the beam (Channel Access; pva://<name> for PV Access). Without it this is not checked", example: "LEL:SCN01:MOT01.HLS"}
+    path_pv: {type: string, default: "", description: "PV telling whether the beam can reach the screen, e.g. the readback of a dipole before it: on the path only while path_min <= value <= path_max. Without it: always", example: "LEL:MAG:DPSU01:DIP01:CURRENT_RB"}
+    path_min: {type: float, default: -1.0e+30, description: "Lowest path_pv value with the screen on the beam path"}
+    path_max: {type: float, default: 1.0e+30, description: "Highest path_pv value with the screen on the beam path"}
     width: {type: int, default: 1920, min: 16, unit: px, description: Width of the camera image}
     height: {type: int, default: 1200, min: 16, unit: px, description: Height of the camera image}
     binning: {type: int, default: 4, min: 1, max: 32, description: Pixels averaged into one on each side}

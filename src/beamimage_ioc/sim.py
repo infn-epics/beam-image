@@ -278,7 +278,7 @@ class Simulator:
     """Everything simulated, its records, and the PVs that stand for the real ones."""
 
     def __init__(self, instance, devices):
-        self.ioc, self.prefix = instance, instance.iocprefix
+        self.ioc, self.prefix, self.devices, self.paths = instance, instance.iocprefix, devices, {}
         self.rng = np.random.default_rng()
         self.magnets = {}
         for d in devices:
@@ -309,7 +309,23 @@ class Simulator:
         params["inserted_pv"] = f"{self.prefix}:SIM:{device.name}:IN"
         params["charge_pv"] = f"{self.prefix}:SIM:{device.name}:CHARGE"
         params["elements"] = [dict(e, pv=self.magnet_pv(e["name"])) for e in device.params.get("elements") or []]
+        path = device.params.get("path_pv") or ""
+        if path:    # a magnet's PV (e.g. a dipole's readback): that of the simulated magnet; anything else is dropped
+            real = {e["pv"]: e["name"] for d in self.devices for e in d.elements}
+            found = [(pv, name) for pv, name in real.items() if path.startswith(pv + ":")]
+            params["path_pv"] = self.magnet_pv(found[0][1]) + path[len(found[0][0]):] if found else ""
+            if not found:
+                print(f"SIMULATION: {device.name} path_pv {path} is no magnet of the configuration: ignored", flush=True)
+        self.paths[device.name] = (params.get("path_pv") or "", device.params.get("path_min", -1e30),
+                                   device.params.get("path_max", 1e30))
         return SimpleNamespace(**params)
+
+    def on_path(self, screen):
+        pv, low, high = self.paths.get(screen.name, ("", 0, 0))
+        if not pv:
+            return True
+        value = self.channels[pv].value if pv in self.channels else None
+        return value is not None and low <= value <= high
 
     def instance(self, instance):
         params = dict(instance.params, iocprefix=instance.iocprefix, iocname=instance.iocname, raw=instance.raw,
@@ -350,11 +366,11 @@ class Simulator:
         return lambda frame_id: screen.read(self.lit(screen), frame_id)
 
     def lit(self, screen):
-        """The beam stops on the first screen inserted."""
+        """The beam stops on the first screen inserted that it can reach (path_pv)."""
         if not self.beam_on.get():
             return False
         for s in self.screens:
-            if s.inserted():
+            if s.inserted() and self.on_path(s):
                 return s is screen
         return False
 
