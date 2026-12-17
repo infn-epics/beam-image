@@ -5,7 +5,7 @@ name: beamimage
 description: Beam image of a screen camera compared with the Gaussian its centroid and sigmas describe
 devgroup: diag
 image: ghcr.io/infn-epics/beam-image
-version: 0.3.0
+version: 0.4.0
 docs: https://github.com/infn-epics/beam-image
 entrypoint: beamimage_ioc.ioc:run
 protocols: [ca, pva]
@@ -27,6 +27,7 @@ parameters:
   scan_enable: {type: bool, default: false, description: "Allow automatic scans (SCAN:START): the IOC then writes the setpoint of the magnet scanned"}
   scan_timeout: {type: float, default: 30, min: 1, max: 600, unit: s, description: "A scan fails if a magnet does not reach its setpoint, or no image arrives, within this time"}
   scan_tiff_path: {type: string, default: "/nfs/data/scans", description: "Where the cameras write a scan's TIFF images (SCAN:TIFF), as the camera IOCs see it: a folder per scan inside. Changeable in SCAN:TIFF:PATH"}
+  scan_data_dir: {type: string, default: "", description: "Folder where each scan is written to a CSV file (SCAN:SAVE), as this IOC sees it. Empty: <data_dir>/scans if data_dir is given, else no files until SCAN:SAVE:PATH is set"}
   scan_tiff_plugin: {type: string, default: ":TIFF1", description: "TIFF plugin of a camera, after its pv"}
   charge_file: {type: string, default: "", description: "JSON file keeping the summed charge across restarts. Empty: <autosave_dir>/<iocname>-charge.json if writable, else not kept"}
 devices:                         # the cameras

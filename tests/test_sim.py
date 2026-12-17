@@ -201,6 +201,58 @@ def test_scan_saves_tiff_images(ioc, tmp_path):
     assert float(rows[1][5]) < float(rows[0][5]), "sigma x smaller at the waist (12)"
 
 
+def test_the_magnets_of_the_screen_are_the_choices(ioc):
+    config = yaml.safe_load((ROOT / "tests/sim.yaml").read_text())
+    for n, device in enumerate(config["devices"][:2]):
+        put(ioc, "SCAN:SCREEN", n)
+        names = " ".join(e["name"] for e in device.get("elements", []))
+        assert wait(lambda: get(ioc, "SCAN:ELEMENTS") == names), (get(ioc, "SCAN:ELEMENTS"), names)
+    put(ioc, "SCAN:SCREEN", 0)
+
+
+def test_scan_written_to_a_file(ioc, tmp_path):
+    """Each scan to a CSV file: settings, magnets at the start and results in '#' lines, a row per step."""
+    put(ioc, "SCAN:SAVE:PATH", str(tmp_path / "scans"))
+    put(ioc, "SCAN:SAVE", 1)
+    scan(ioc, "QUAD01", 8, 16, steps=5)
+    assert wait(lambda: state(ioc, "SCAN:STATE") == "DONE", timeout=90), get(ioc, "SCAN:MSG")
+    path, = (tmp_path / "scans").iterdir()
+    assert path.name.endswith("_SCN01_QUAD01.csv") and get(ioc, "SCAN:SAVE:FILE") == str(path)
+    text = path.read_text().splitlines()
+    head = [line for line in text if line.startswith("# ")]
+    assert any(line.startswith("# magnet QUAD01 (") for line in head)
+    assert any(line.startswith("# at start HCOR01 ") for line in head), "every magnet of the screen at the start"
+    best = [line for line in head if line.startswith("# result BEST_X ")][0]
+    assert float(best.split()[-1]) == pytest.approx(12, abs=0.3)
+    rows = [line.split(",") for line in text if not line.startswith("#")]
+    assert rows[0] == ["step", "setpoint", "readback", "x", "y", "sx", "sy", "sx_fit", "sy_fit"]
+    assert [float(r[1]) for r in rows[1:]] == [8, 10, 12, 14, 16]
+    assert all(abs(float(r[2]) - float(r[1])) < 0.2 for r in rows[1:]), "the readback of each step"
+    path.unlink()
+    put(ioc, "SCAN:DUMP", 1)
+    assert wait(lambda: path.exists()), get(ioc, "SCAN:MSG")
+    assert get(ioc, "SCAN:MSG") == f"written {path}"
+
+
+def test_camera_images_saved_from_the_panel(ioc, tmp_path):
+    """SNAP: the camera's TIFF plugin writes SHOTS images in <TIFF:PATH>/snapshots/<day>, a row in index.csv."""
+    tifffile = pytest.importorskip("tifffile")
+    put(ioc, "SCAN:TIFF:PATH", str(tmp_path))
+    put(ioc, "SCN01:SNAP:SHOTS", 2)
+    t = time.time()
+    put(ioc, "SCN01:SNAP", 1)
+    assert wait(lambda: get(ioc, "SCN01:SNAP:STATE").timestamp >= t - 0.01 and state(ioc, "SCN01:SNAP:STATE") == "DONE",
+                timeout=30), get(ioc, "SCN01:SNAP:MSG")
+    day, = (tmp_path / "snapshots").iterdir()
+    images = sorted(f.name for f in day.glob("*.tiff"))
+    assert len(images) == 2 and images[0].startswith("SCN01_") and images[1].endswith("_002.tiff")
+    assert get(ioc, "SCN01:SNAP:LAST").endswith(images[1]) and get(ioc, "SCN01:SNAP:FILES") == 2
+    assert tifffile.imread(day / images[0]).max() > 100, "the beam is in it"
+    rows = (day / "index.csv").read_text().splitlines()
+    assert rows[0].startswith("time,screen,status,x,y") and ",SCN01,LIGHT," in rows[1] and "HCOR01=" in rows[1]
+    put(ioc, "SCN01:SNAP:SHOTS", 1)
+
+
 def test_tiff_that_cannot_be_written_blocks_the_scan(ioc):
     """A folder the camera cannot write in: the scan does not start, nothing moved."""
     put(ioc, "SCAN:TIFF:PATH", "/beam-image-test-not-writable")

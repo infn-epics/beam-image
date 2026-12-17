@@ -341,11 +341,12 @@ def test_pvlist(ioc):
     names |= set("CHARGE CHARGE:ACC CHARGE:SHOTS CHARGE:SINCE CHARGE:RESET".split())
     names |= set("ELEM:JSON ELEM:NAMES ELEM:I ELEM:BAD ELEM:NBAD".split())
     shown = names - {"MODEL", "DARK:TAKE", "DARK:USE", "CHARGE:RESET"}
+    names |= set("SNAP SNAP:SHOTS SNAP:STATE SNAP:MSG SNAP:DIR SNAP:LAST SNAP:FILES".split())
     expected = {f"TEST:BEAM:{s}:{n}" for s in ("SCN01", "SCN02") for n in names}
     expected |= {f"TEST:BEAM:ACTIVE:{n}" for n in shown | set("MODE SELECT NAME INDEX INSERTED CHARGE:RESET".split())}
     expected |= {"TEST:BEAM:SCAN:" + n for n in (
         "SCREEN ELEMENT FROM TO STEPS SETTLE SHOTS RESTORE START STOP STATE MSG WHAT STEP PROGRESS I X Y SX SY "
         "FIT:SX FIT:SY DX_DI DY_DI BEST_X BEST_Y MIN_SX MIN_SY READY BLOCK TIFF TIFF:PATH TIFF:DIR TIFF:LAST "
-        "TIFF:FILES").split()}
+        "TIFF:FILES ELEMENTS SAVE SAVE:PATH SAVE:FILE DUMP").split()}
     expected.add("TEST:BEAM:SIMULATED")
     assert set((ioc / "pvlist.txt").read_text().split()) == expected
