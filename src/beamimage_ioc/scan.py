@@ -11,9 +11,13 @@ the magnet being moved, which is waited for). SCAN:READY and SCAN:BLOCK say it a
 
 - corrector (any type): centroid against current, slope = response of the screen to the magnet (DX_DI, DY_DI)
 - optionally (SCAN:TIFF) the camera's TIFF plugin writes the images of each step, with an index.csv (tiff.py)
+- the magnet is chosen among those of the screen (SCAN:ELEMENTS, for the panel's menu)
+- each scan, done, stopped or failed, is written to a CSV file (SCAN:SAVE, SCAN:SAVE:PATH), and SCAN:DUMP writes
+  the last one again: settings, magnets at the start, every step, the fit results
 - quadrupole, solenoid: sigma squared against current is a parabola near the waist; its minimum (BEST_X, BEST_Y) is
   the current focusing the beam on the screen, and the data are those of an emittance measurement
 """
+import csv
 import os
 import threading
 import time
@@ -27,7 +31,7 @@ NAN = float("nan")
 MAX_STEPS = 101
 IDLE, RUNNING, DONE, STOPPED, FAILED = range(5)
 STATES = (("IDLE", 0), ("RUNNING", 0), ("DONE", 0), ("STOPPED", 1), ("FAILED", 2))
-LIGHT = 6                       # STATUS of a screen with a usable spot (ioc.LIGHT)
+SATURATED, LIGHT = 5, 6         # STATUS of a screen with a saturated spot, with a usable one (ioc.STATES)
 RESULTS = ("I", "X", "Y", "SX", "SY")
 
 
@@ -37,6 +41,23 @@ def padded(values):
     full = np.full(MAX_STEPS, NAN)
     full[:len(values)] = values
     return full
+
+
+def _num(v):
+    """A number for the file: empty when unknown."""
+    return "" if v is None or not np.isfinite(v) else f"{float(v):.6g}"
+
+
+def data_folder(ioc):
+    """scan_data_dir, else <data_dir>/scans when data_dir is given, else none."""
+    if getattr(ioc, "scan_data_dir", ""):
+        return ioc.scan_data_dir
+    folder = getattr(ioc, "raw", {}).get("data_dir")
+    return os.path.join(folder, "scans") if folder else ""
+
+
+def fitted_sigma(i, sigma):
+    return waist(i, sigma)[2]
 
 
 class ScanError(Exception):
@@ -95,7 +116,9 @@ class Scan:
             self.screen = builder.mbbOut(n + "SCREEN", *names, initial_value=0, DESC="Screen measuring the beam")
         else:
             self.screen = builder.longOut(n + "SCREEN", 0, len(names) - 1, initial_value=0, DESC="Screen, from 0")
-        self.element = builder.stringOut(n + "ELEMENT", initial_value="", DESC="Magnet to scan, from ELEM:NAMES")
+        self.element = builder.stringOut(n + "ELEMENT", initial_value="", DESC="Magnet to scan, from SCAN:ELEMENTS")
+        self.elements = builder.longStringIn(n + "ELEMENTS", initial_value="", length=1024,
+                                             DESC="Magnets of SCAN:SCREEN")
         self.start_at = builder.aOut(n + "FROM", initial_value=0.0, PREC=3, DESC="First setpoint")
         self.end_at = builder.aOut(n + "TO", initial_value=0.0, PREC=3, DESC="Last setpoint")
         self.steps = builder.longOut(n + "STEPS", 2, MAX_STEPS, initial_value=11,
@@ -113,6 +136,15 @@ class Scan:
                                              DESC="Folder of the last scan's images")
         self.tiff_last = builder.longStringIn(n + "TIFF:LAST", initial_value="", length=400, DESC="Last image written")
         self.tiff_files = builder.longIn(n + "TIFF:FILES", initial_value=0, DESC="Images written by the last scan")
+        folder = data_folder(ioc)
+        self.dump_on = builder.boolOut(n + "SAVE", "NO", "YES", initial_value=int(bool(folder)),
+                                       DESC="Write each scan to a CSV file")
+        self.dump_path = builder.longStringOut(n + "SAVE:PATH", initial_value=folder, length=256,
+                                               DESC="Folder of the scan files")
+        self.dump_file = builder.longStringIn(n + "SAVE:FILE", initial_value="", length=400, DESC="Last file written")
+        builder.Action(n + "DUMP", on_update=lambda _: self.dump_last(), DESC="Write the last scan to a file")
+        self.last = None
+        self.snapshots = []     # Snapshot of each screen: they borrow the TIFF plugin too
         builder.Action(n + "START", on_update=lambda _: self.start(), DESC="Start the scan")
         builder.Action(n + "STOP", on_update=lambda _: self.stop.set(), DESC="Stop it, setpoint back")
         self.state = builder.mbbIn(n + "STATE", *STATES, initial_value=IDLE)
@@ -143,6 +175,9 @@ class Scan:
         if any(m.running() for m in self.movers):
             self.msg.set("a spectrometer is centring the spot")
             return
+        if self.save.get() and any(s.running() for s in self.snapshots):
+            self.msg.set("camera images are being saved: wait for it")
+            return
         self.stop.clear()
         # at once, before the thread: nobody reads the last scan's state, step or results as this one's
         self.step.set(0)
@@ -151,20 +186,24 @@ class Scan:
         self.thread = threading.Thread(target=self.run, name="scan", daemon=True)
         self.thread.start()
 
+    def writing_tiff(self):
+        return bool(self.thread and self.thread.is_alive() and self.save.get())
+
     # --- the scan thread
     def _wait(self, seconds):
         if self.stop.wait(seconds):
             raise Stopped
 
-    def blockers(self, screen, element, moving=False):
+    def blockers(self, screen, element, moving=False, saturated=False):
         """Every reason the scan cannot start (moving=False) or go on (moving=True: the scanned magnet's readback
-        may lag its setpoint). Empty: it can."""
+        may lag its setpoint). Empty: it can. saturated=True: a saturated spot is good enough (only its position
+        is used, and the fit leaves the saturated pixels out)."""
         found = []
         if not self.ioc.scan_enable:
             found.append("scans disabled: scan_enable in values")
         if element is None:
             found.append(f"choose a magnet of {screen.name}")
-        if screen.values["STATUS"] != LIGHT:
+        if screen.values["STATUS"] not in ((LIGHT, SATURATED) if saturated else (LIGHT,)):
             found.append(f"{screen.name}: {screen.values['MSG']}")
         if screen.conf.inserted_pv and screen.inserted is not True:
             found.append(f"{screen.name} is not inserted")
@@ -183,8 +222,14 @@ class Scan:
 
     def watch(self):
         """READY and BLOCK, for the screen and magnet chosen, while no scan runs. Compared with the records, not with
-        what this loop last wrote: a scan writes them too."""
+        what this loop last wrote: a scan writes them too. ELEMENTS, the magnets of the screen chosen."""
         while True:
+            try:
+                names = " ".join(e.name for e in self.screens[int(self.screen.get())].elements)
+                if names != self.elements.get():
+                    self.elements.set(names)
+            except Exception:
+                pass
             if not (self.thread and self.thread.is_alive()):
                 try:
                     found = self.blockers(*self._selected())
@@ -270,6 +315,7 @@ class Scan:
     def run(self):
         screen = element = start = tiff = None
         status, text = FAILED, ""
+        began, data, readback, others, moved = time.time(), None, [], {}, False
         try:
             self.state.set(RUNNING)
             self.msg.set("starting")
@@ -278,9 +324,11 @@ class Scan:
             self.ready.set(0)
             self.block.set("a scan is running")
             start = element.sp
+            others = {e.name: (e.spec["pv"], e.sp, e.rb) for e in screen.elements}
             self.what.set(f"{screen.name} {element.name}")
             data = {k: np.full(len(currents), NAN) for k in RESULTS}
             data["I"][:] = currents
+            readback = [NAN] * len(currents)
             for k in RESULTS:
                 self.data[k].set(padded(data[k]))
             for k in self.fit:
@@ -308,11 +356,13 @@ class Scan:
                                        "SIMULATION" if getattr(self.ioc, "simulate", False) else "real"])
             for n, value in enumerate(currents):
                 self.msg.set(f"step {n + 1}/{len(currents)}: {element.name} {value:.4g}")
+                moved = True
                 self.channels.put(sp, float(value))
                 self._reach(screen, element, value)
                 self._wait(self.settle.get())
                 files = tiff.start(f"{screen.name}_{element.name}_{n + 1:03d}", int(self.shots.get())) if tiff else []
                 x, y, sx, sy = self._measure(screen, element, time.time())
+                readback[n] = element.rb if element.rb is not None else NAN
                 if tiff:
                     self._written(screen, element, tiff)
                     written += len(files)
@@ -338,7 +388,7 @@ class Scan:
         finally:
             if tiff:
                 tiff.restore()
-            if start is not None and (status != DONE or self.restore.get()):
+            if moved and start is not None and (status != DONE or self.restore.get()):     # never written: untouched
                 try:
                     self.channels.put(element.spec["pv"] + self.ioc.element_sp, float(start))
                     text += f", {element.name} back to {start:.4g}" if status != DONE else ", setpoint back"
@@ -346,8 +396,71 @@ class Scan:
                     text = f"{element.name} NOT restored: {e!r}"
                     status = FAILED
                     print(f"scan: {element.name} not restored to {start}: {e!r}", flush=True)
+            if data is not None and np.isfinite(data["X"]).any():
+                self.last = {"screen": screen, "element": element, "data": data, "readback": readback,
+                             "others": others, "began": began, "ended": time.time(), "state": STATES[status][0],
+                             "msg": text, "settle": self.settle.get(), "shots": int(self.shots.get()),
+                             "fit": {k: r.get() for k, r in self.fit.items()},
+                             "fitted": {k: fitted_sigma(data["I"], data[k]) for k in ("SX", "SY")},
+                             "tiff": self.tiff_dir.get() if self.save.get() else ""}
+                if self.dump_on.get():
+                    try:
+                        self.dump_file.set(self.dump(self.last))
+                    except Exception as e:
+                        text += f"; file not written: {e}"
             self.msg.set(text)
             self.state.set(status)
+
+    # --- scan files
+    def dump_last(self):
+        """SCAN:DUMP: the last scan, to a file, now (from the IOC's thread: a small file, no waiting)."""
+        if self.last is None:
+            self.msg.set("no scan to write yet")
+            return
+        try:
+            path = self.dump(self.last)
+        except Exception as e:
+            self.msg.set(f"file not written: {e}")
+            return
+        self.dump_file.set(path)
+        self.msg.set(f"written {path}")
+
+    def dump(self, last):
+        """CSV: '#' lines with the settings, the magnets at the start and the results, then one row per step."""
+        folder = self.dump_path.get().strip()
+        if not folder:
+            raise OSError("no folder: SCAN:SAVE:PATH")
+        os.makedirs(folder, exist_ok=True)
+        screen, element, data = last["screen"], last["element"], last["data"]
+        name = time.strftime("%Y%m%d-%H%M%S", time.localtime(last["began"])) + f"_{screen.name}_{element.name}.csv"
+        path = os.path.join(folder, name)
+        when = lambda t: time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(t))  # noqa: E731
+        i = data["I"]
+        head = [f"beam-image scan, {'SIMULATION' if getattr(self.ioc, 'simulate', False) else 'real'}",
+                f"screen {screen.name} ({screen.conf.pv}), units {screen.egu}",
+                f"magnet {element.name} ({element.spec['pv']}, {element.spec.get('type', '')})",
+                f"from {i[0]:g} to {i[-1]:g} in {len(i)} steps, settle {last['settle']:g} s, "
+                f"{last['shots']} images per step",
+                f"started {when(last['began'])}, ended {when(last['ended'])}: {last['state']} ({last['msg']})"]
+        head += [f"at start {n} ({pv}): setpoint {_num(sp)}, readback {_num(rb)}"
+                 for n, (pv, sp, rb) in last["others"].items()]
+        head += [f"result {k} {_num(v)}" for k, v in last["fit"].items()]
+        if last["tiff"]:
+            head.append(f"images {last['tiff']}")
+        tmp = path + ".part"
+        with open(tmp, "w", newline="") as f:
+            for h in head:
+                f.write("# " + h + "\n")
+            w = csv.writer(f)
+            w.writerow(["step", "setpoint", "readback", "x", "y", "sx", "sy", "sx_fit", "sy_fit"])
+            for n in range(len(i)):
+                if not np.isfinite(data["X"][n]):
+                    continue
+                w.writerow([n + 1] + [_num(v) for v in (i[n], last["readback"][n], data["X"][n], data["Y"][n],
+                                                         data["SX"][n], data["SY"][n], last["fitted"]["SX"][n],
+                                                         last["fitted"]["SY"][n])])
+        os.replace(tmp, path)
+        return path
 
     def analyse(self, data):
         i = data["I"]

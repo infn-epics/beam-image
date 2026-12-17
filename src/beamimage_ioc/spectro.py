@@ -30,7 +30,7 @@ import numpy as np
 from softioc import builder
 
 NAN = float("nan")
-LIGHT = 6
+SATURATED, LIGHT = 5, 6         # screen STATUS (ioc.STATES): a saturated spot still has a usable position
 STATES = ("IDLE", "RUNNING", "DONE", "STOPPED", "FAILED")
 IDLE, RUNNING, DONE, STOPPED, FAILED = range(5)
 
@@ -145,7 +145,7 @@ class Spectrometer:
         p0 = self.cal.momentum(i)
         out.update(I=i, INT_B=self.cal.int_b(i), P0=p0, E0=self.cal.kinetic(abs(p0)))
         s = self.screen
-        if s.values.get("STATUS") != LIGHT:
+        if s.values.get("STATUS") not in (LIGHT, SATURATED):
             return out
         x, sx = s.values.get("FIT:X", NAN), s.values.get("FIT:SX", NAN)
         if not math.isfinite(x):
@@ -179,8 +179,12 @@ class Spectrometer:
         """The records, at the screen's rate."""
         while True:
             try:
+                saturated = self.screen.values.get("STATUS") == SATURATED
                 for k, v in self.numbers().items():
-                    self.rec[k].set(v)
+                    if k.startswith("SPREAD") and saturated:    # the fit's sigma, without the flat top: not reliable
+                        self.rec[k].set(v, severity=1, alarm=7)
+                    else:
+                        self.rec[k].set(v)
             except Exception as e:
                 print(f"{self.screen.name} spectrometer: {e!r}", flush=True)
             time.sleep(self.ioc.period)
@@ -205,7 +209,7 @@ class Spectrometer:
         self.thread.start()
 
     def _check(self, moving):
-        found = self.scan.blockers(self.screen, self.dipole, moving=moving)
+        found = self.scan.blockers(self.screen, self.dipole, moving=moving, saturated=True)
         if found:
             raise SpectroError(found[0])
 
@@ -222,7 +226,7 @@ class Spectrometer:
         while time.monotonic() < end:
             frame, arrived, status, fit = self.screen.latest
             if arrived > after and frame is not None:
-                if status != LIGHT or not math.isfinite(fit[0]):
+                if status not in (LIGHT, SATURATED) or not math.isfinite(fit[0]):
                     raise SpectroError(f"no usable spot on {self.screen.name}")
                 return float(fit[0])
             self._wait(0.05)
@@ -239,7 +243,7 @@ class Spectrometer:
 
     def center(self):
         sp = self.dipole.spec["pv"] + self.ioc.element_sp
-        start, status, text = self.dipole.sp, FAILED, ""
+        start, status, text, moved = self.dipole.sp, FAILED, "", False
         try:
             self.rec["MSG"].set("starting")
             self._check(moving=False)
@@ -259,6 +263,7 @@ class Spectrometer:
                 if abs(new - now) < 1e-6:
                     raise SpectroError(f"{self.dipole.name} at its limit {now:.4g}: the spot is {off:+.1f} off")
                 self.rec["MSG"].set(f"move {move + 1}: {self.dipole.name} {now:.4g} -> {new:.4g} (spot {off:+.1f})")
+                moved = True
                 self.channels.put(sp, new)
                 self._reach(new)
                 self._wait(self.settle.get())
@@ -270,7 +275,7 @@ class Spectrometer:
             text = f"error: {e!r}"
             print(f"{self.screen.name} spectrometer: {e!r}", flush=True)
         finally:
-            if status != DONE and start is not None:
+            if moved and status != DONE and start is not None:     # refused before moving: nothing to put back
                 try:
                     self.channels.put(sp, float(start))
                     text += f", {self.dipole.name} back to {start:.4g}"

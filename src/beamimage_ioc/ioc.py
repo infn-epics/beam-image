@@ -26,6 +26,7 @@ from softioc import asyncio_dispatcher, builder, softioc
 from .analysis import Gauss, Grid, analyse
 from .scan import Scan
 from .sim import Simulator
+from .snap import Snapshot
 from .spectro import Spectrometer
 
 NAN = float("nan")
@@ -674,6 +675,7 @@ def run(instance):
     scan = Scan(instance, screens, monitor)
     spectrometers = [Spectrometer(s, scan, monitor, instance) for s in screens if getattr(s.conf, "spectrometer", None)]
     scan.movers = spectrometers         # a scan does not start while one of them centres the spot, nor the reverse
+    scan.snapshots = [Snapshot(s, scan, monitor, instance) for s in screens]
     builder.LoadDatabase()
     softioc.iocInit(dispatcher)     # pyioc-run writes <config_dir>/pvlist.txt after it
     print(f"charge kept in {store.path}" if store.path else "charge not kept across restarts: no autosave_dir",

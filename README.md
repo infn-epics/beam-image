@@ -165,7 +165,8 @@ Results, for any magnet:
 
 | PV | Meaning |
 |---|---|
-| `SCREEN`, `ELEMENT` | screen and magnet (a name in its `ELEM:NAMES`) (writable) |
+| `SCREEN`, `ELEMENT` | screen and magnet, one of `ELEMENTS` (writable) |
+| `ELEMENTS` | the magnets of `SCREEN`, the choices of `ELEMENT` (the panel's menu) |
 | `FROM`, `TO`, `STEPS` | first and last setpoint, how many (2 to 101) (writable) |
 | `SETTLE`, `SHOTS`, `RESTORE` | wait after the readback arrives, images averaged per step, setpoint back at the end (writable) |
 | `START`, `STOP` | (writable) |
@@ -173,6 +174,22 @@ Results, for any magnet:
 | `READY`, `BLOCK` | a scan could start now; every fault or error that prevents it |
 | `TIFF`, `TIFF:PATH` | the camera saves the images of each step (`NO`/`YES`); where, as the camera IOCs see it (writable) |
 | `TIFF:DIR`, `TIFF:FILES`, `TIFF:LAST` | folder of the last scan that saved images; how many; the last one |
+| `SAVE`, `SAVE:PATH` | write each scan to a CSV file (`NO`/`YES`); the folder, as this IOC sees it (writable) |
+| `SAVE:FILE`, `DUMP` | the last file written; write the last scan to a file now (writable) |
+
+### Scan files
+
+With `SCAN:SAVE` = `YES` (the default when there is a folder) every scan that measured at least one step, done,
+stopped or failed, is written by this IOC to `<SAVE:PATH>/<yyyymmdd-hhmmss>_<screen>_<magnet>.csv`. `SAVE:PATH` starts
+from `scan_data_dir`, else `<data_dir>/scans` (at ELI `/nfs/data/beamimage/scans`). `SCAN:DUMP` writes the last scan
+again, also one run with `SAVE` = `NO`. The file:
+
+- `#` lines: real or simulated, screen and units, magnet, range, steps, settle and shots, start and end, the outcome
+  and its message, every magnet of the screen at the start (setpoint and readback), the results (`DX_DI` ...
+  `MIN_SY`), the folder of the images when they were saved;
+- then a row per step measured: `step,setpoint,readback,x,y,sx,sy,sx_fit,sy_fit` (empty for an unknown value).
+
+A file that cannot be written does not change the scan's outcome: `SCAN:MSG` says it.
 
 ### Images of a scan
 
@@ -190,6 +207,22 @@ IOC's file system. For each scan:
   e.g. `/nfs/data`); otherwise its rows go to the IOC's log.
 
 In simulation the images are written by the IOC itself, where it runs.
+
+## Saving camera images
+
+`<screen>:SNAP` saves the next `SNAP:SHOTS` images of a screen's camera at any moment, from the panel's **Save image**.
+As in a scan, the camera's TIFF plugin writes them, raw and full size, and is put back afterwards: in
+`<SCAN:TIFF:PATH>/snapshots/<yyyymmdd>/` as `<SNAP:NAME>_<hhmmss>_001.tiff`. `SNAP:NAME` is the screen's name
+until changed (letters, digits, `-`, `.`, `_`; anything else becomes `_`); the time keeps two saves apart. No spot is needed (an image without beam
+can be wanted too). When this IOC sees the folder, `index.csv` there gets a row per save: time, screen, status, the
+fit, units, charge, every magnet's readback, the files. Not while a scan writes TIFF images, nor a scan with
+`TIFF` = `YES` while a save runs: the plugin is one.
+
+| PV (`<iocprefix>:<screen>:`) | |
+|---|---|
+| `SNAP`, `SNAP:SHOTS`, `SNAP:NAME` | save now; images each time, 1 to 100; name of the files (writable) |
+| `SNAP:STATE`, `SNAP:MSG` | `IDLE`, `RUNNING`, `DONE`, `FAILED`; what happened |
+| `SNAP:DIR`, `SNAP:LAST`, `SNAP:FILES` | folder, last image, images saved since the IOC started |
 
 ## Spectrometer
 
@@ -339,6 +372,7 @@ For the IOC:
 | `charge_file` | see [Charge](#charge) | JSON file keeping the summed charges across restarts |
 | `simulate`, `sim_rate` | false, 2 Hz | simulate everything (see [Simulation](#simulation)), shots per second |
 | `scan_enable` | false | allow automatic scans, which write the setpoint of the magnet scanned |
+| `scan_data_dir` | `<data_dir>/scans` | where each scan is written to a CSV file (the start value of `SCAN:SAVE:PATH`) |
 | `scan_tiff_path`, `scan_tiff_plugin` | `/nfs/data/scans`, `:TIFF1` | where the cameras save scan images (the start value of `SCAN:TIFF:PATH`); their TIFF plugin |
 | `scan_timeout` | 30 s | a scan fails if the magnet does not arrive, or no usable image comes, within this time |
 | `element_rb`, `element_sp`, `element_state` | `:CURRENT_RB`, `:CURRENT_SP`, `:STATE_RB` | PVs of a magnet after its `pv`; empty `sp` or `state`: not checked |
@@ -392,8 +426,9 @@ The complete list, from the code: `pyioc docs --spec src/beamimage_ioc/pyioc.yam
 | `CHARGE:SHOTS`, `CHARGE:SINCE`, `CHARGE:RESET` | shots summed, since when, back to 0 (writable) |
 | `ELEM:JSON`, `ELEM:NAMES`, `ELEM:I` | the magnets as configured, their names, their readbacks in that order |
 | `ELEM:BAD`, `ELEM:NBAD` | magnets with a problem, and how many |
+| `SNAP`, `SNAP:*` | save camera images now: see [Saving camera images](#saving-camera-images) |
 
-Under `ACTIVE:` all of these but `MODEL`, `DARK:TAKE` and `DARK:USE`, and:
+Under `ACTIVE:` all of these but `MODEL`, `DARK:TAKE`, `DARK:USE` and `SNAP`, and:
 
 | PV | Meaning |
 |---|---|
@@ -443,6 +478,7 @@ pyioc-run example.yaml --check           # validate a configuration and show it 
 | `src/beamimage_ioc/analysis.py` | background, fit, virtual image and match; only numpy, no EPICS |
 | `src/beamimage_ioc/ioc.py` | reading the camera, records and status, active screen, charge, magnets |
 | `src/beamimage_ioc/scan.py` | automatic scans, what blocks them, their fits |
+| `src/beamimage_ioc/snap.py` | camera images saved on request (SNAP) |
 | `src/beamimage_ioc/spectro.py` | spectrometer: dipole calibration, energy, spread, centring |
 | `src/beamimage_ioc/tiff.py` | saving a scan's images through the camera's TIFF plugin; index.csv |
 | `src/beamimage_ioc/sim.py` | the simulation: cameras, motors, charge, power supplies, faults |
