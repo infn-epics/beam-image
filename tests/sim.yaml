@@ -28,3 +28,29 @@ devices:
     sim: {x: 300, y: 210, sx: 40, sy: 30, inserted: false}
     elements:
       - {name: QUAD01, pv: "LEL:MAG:QPSU01:QUAD01", type: quad, sim: {i0: 10, dx: -3}}
+  # after a dipole: SCN03 on the bent line (DIP01 on), SCN04 straight on (DIP01 off). Both out at start.
+  - name: SCN03
+    pv: "LEL:SCN03:CAM01"
+    inserted_pv: "LEL:SCN03:MOT01.HLS"
+    path_pv: "LEL:MAG:DPSU01:DIP01:CURRENT_RB"
+    path_min: 5
+    width: 320
+    height: 200
+    binning: 2
+    # a spectrometer: 1 % of momentum is 20 px; the beam has 11.31 MeV (centred at DIP01 11 A), 0.5 % spread
+    spectrometer: {dipole: DIP01, angle_deg: 24, calibration: {k: 0.0015}, x0: 160, dispersion: -2000, sigma0: 15,
+                   tolerance: 1.5, max_step: 0.3, settle: 0.4}
+    sim: {sx: 15, sy: 10, inserted: false, energy: 11.31, energy_spread: 0.005}
+    elements:
+      - {name: DIP01, pv: "LEL:MAG:DPSU01:DIP01", type: dip, min: 0, max: 20, sim: {i0: 0, ramp: 20}}
+  - name: SCN04
+    pv: "LEL:SCN04:CAM01"
+    inserted_pv: "LEL:SCN04:MOT01.HLS"
+    path_pv: "LEL:MAG:DPSU01:DIP01:CURRENT_RB"
+    path_max: 1
+    width: 320
+    height: 200
+    binning: 2
+    sim: {sx: 15, sy: 10, inserted: false}
+    elements:
+      - {name: DIP01, pv: "LEL:MAG:DPSU01:DIP01", type: dip}

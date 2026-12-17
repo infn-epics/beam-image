@@ -19,6 +19,7 @@ Faults are injected by PV: ``SIM:<magnet>:FAULT`` (OFF, INTERLOCK, NO ANSWER, ST
 (NO BEAM, SATURATED, CAMERA STOPPED, CAMERA OFF). Each simulated camera has a TIFF plugin that writes real files, for
 scans that save images: in simulation they are written by this IOC, where it runs.
 """
+import math
 import os
 import threading
 import time
@@ -28,6 +29,7 @@ import numpy as np
 from softioc import builder
 
 from .analysis import Gauss
+from .spectro import Calibration
 from .tiff import STRINGS, write_tiff
 
 NAN = float("nan")
@@ -154,6 +156,14 @@ class Screen:
         self.charge, self.jitter = _number(sim, "charge", 100), _number(sim, "charge_jitter", 0.02)
         # (magnet, its response on this screen)
         self.magnets = [(magnets[e["name"]], e.get("sim") or {}) for e in conf.elements]
+        # a spectrometer screen with a beam energy: x follows the dipole through the calibration, sigma x the spread
+        spec = getattr(conf, "spectrometer", None) or {}
+        self.spectro = None
+        if spec and sim.get("energy") is not None:
+            cal = Calibration(spec)
+            e, m = float(sim["energy"]), cal.mass
+            self.spectro = (cal, magnets[spec["dipole"]], math.sqrt((e + m) ** 2 - m * m), float(spec["x0"]),
+                            float(spec["dispersion"]), _number(sim, "energy_spread", 0.0))
         self.fault, self.frame, self.stopped_at, self.cache = 0, 0, None, (None, None)
         n = f"SIM:{self.name}:"
         inserted = bool(sim.get("inserted", first))
@@ -177,7 +187,14 @@ class Screen:
     def beam(self):
         """The Gaussian on this screen with the magnets where their readbacks are."""
         x, y, sx2, sy2 = self.x, self.y, self.sx ** 2, self.sy ** 2
+        if self.spectro:
+            cal, dipole, p, x0, dispersion, spread = self.spectro
+            p0 = cal.momentum(dipole.rb)
+            x = x0 + dispersion * (p / p0 - 1) if p0 > 0 else -1e6     # dipole off: not on this line at all
+            sx2 += (dispersion * spread) ** 2
         for magnet, response in self.magnets:
+            if self.spectro and magnet is self.spectro[1]:
+                continue
             i, i0 = magnet.rb, _number(response, "i0", magnet.i0)
             x += _number(response, "dx", 0.0) * (i - i0)
             y += _number(response, "dy", 0.0) * (i - i0)
@@ -278,7 +295,7 @@ class Simulator:
     """Everything simulated, its records, and the PVs that stand for the real ones."""
 
     def __init__(self, instance, devices):
-        self.ioc, self.prefix = instance, instance.iocprefix
+        self.ioc, self.prefix, self.devices, self.paths = instance, instance.iocprefix, devices, {}
         self.rng = np.random.default_rng()
         self.magnets = {}
         for d in devices:
@@ -309,7 +326,23 @@ class Simulator:
         params["inserted_pv"] = f"{self.prefix}:SIM:{device.name}:IN"
         params["charge_pv"] = f"{self.prefix}:SIM:{device.name}:CHARGE"
         params["elements"] = [dict(e, pv=self.magnet_pv(e["name"])) for e in device.params.get("elements") or []]
+        path = device.params.get("path_pv") or ""
+        if path:    # a magnet's PV (e.g. a dipole's readback): that of the simulated magnet; anything else is dropped
+            real = {e["pv"]: e["name"] for d in self.devices for e in d.elements}
+            found = [(pv, name) for pv, name in real.items() if path.startswith(pv + ":")]
+            params["path_pv"] = self.magnet_pv(found[0][1]) + path[len(found[0][0]):] if found else ""
+            if not found:
+                print(f"SIMULATION: {device.name} path_pv {path} is no magnet of the configuration: ignored", flush=True)
+        self.paths[device.name] = (params.get("path_pv") or "", device.params.get("path_min", -1e30),
+                                   device.params.get("path_max", 1e30))
         return SimpleNamespace(**params)
+
+    def on_path(self, screen):
+        pv, low, high = self.paths.get(screen.name, ("", 0, 0))
+        if not pv:
+            return True
+        value = self.channels[pv].value if pv in self.channels else None
+        return value is not None and low <= value <= high
 
     def instance(self, instance):
         params = dict(instance.params, iocprefix=instance.iocprefix, iocname=instance.iocname, raw=instance.raw,
@@ -350,11 +383,11 @@ class Simulator:
         return lambda frame_id: screen.read(self.lit(screen), frame_id)
 
     def lit(self, screen):
-        """The beam stops on the first screen inserted."""
+        """The beam stops on the first screen inserted that it can reach (path_pv)."""
         if not self.beam_on.get():
             return False
         for s in self.screens:
-            if s.inserted():
+            if s.inserted() and self.on_path(s):
                 return s is screen
         return False
 

@@ -45,11 +45,11 @@ def state(client, pv):
     return v.raw.value.choices[v.raw.value.index]
 
 
-def start(client):
-    """START, and wait until this scan has written its STATE: until then STATE is still the last scan's."""
+def start(client, command="SCAN:START", status="SCAN:STATE"):
+    """START, and wait until this run has written its STATE: until then STATE is still the last run's."""
     t = time.time()
-    put(client, "SCAN:START", 1)
-    assert wait(lambda: get(client, "SCAN:STATE").timestamp >= t - 0.01, timeout=10), "START not taken"
+    put(client, command, 1)
+    assert wait(lambda: get(client, status).timestamp >= t - 0.01, timeout=10), command + " not taken"
 
 
 def scan(client, element, first, last, steps=7):
@@ -82,6 +82,28 @@ def test_beam_stops_on_the_first_screen(ioc):
         put(ioc, "SIM:SCN01:IN", 1)
         put(ioc, "SIM:SCN02:IN", 0)
     assert wait(lambda: state(ioc, "SCN01:STATUS") == "LIGHT")
+
+
+def test_the_dipole_chooses_the_line(ioc):
+    """SCN03 and SCN04 both in after DIP01: the beam, the active screen and the charge go to one of them only."""
+    put(ioc, "SIM:SCN01:IN", 0)
+    put(ioc, "SIM:SCN03:IN", 1)
+    put(ioc, "SIM:SCN04:IN", 1)
+    try:
+        assert wait(lambda: get(ioc, "ACTIVE:NAME") == "SCN04"), "DIP01 at 0: straight on"
+        assert wait(lambda: state(ioc, "SCN04:STATUS") == "LIGHT" and state(ioc, "SCN03:STATUS") == "NO LIGHT")
+        shots3, shots4 = get(ioc, "SCN03:CHARGE:SHOTS"), get(ioc, "SCN04:CHARGE:SHOTS")
+        assert wait(lambda: get(ioc, "SCN04:CHARGE:SHOTS") >= shots4 + 3)
+        assert get(ioc, "SCN03:CHARGE:SHOTS") == shots3, "no charge where the beam is not"
+        put(ioc, "SIM:DIP01:CURRENT_SP", 10)
+        assert wait(lambda: get(ioc, "ACTIVE:NAME") == "SCN03"), "DIP01 on: the bent line"
+        assert wait(lambda: state(ioc, "SCN03:STATUS") == "LIGHT" and state(ioc, "SCN04:STATUS") == "NO LIGHT")
+    finally:
+        put(ioc, "SIM:DIP01:CURRENT_SP", 0)
+        put(ioc, "SIM:SCN03:IN", 0)
+        put(ioc, "SIM:SCN04:IN", 0)
+        put(ioc, "SIM:SCN01:IN", 1)
+    assert wait(lambda: get(ioc, "ACTIVE:NAME") == "SCN01" and state(ioc, "SCN01:STATUS") == "LIGHT")
 
 
 def test_magnets_move_the_beam(ioc):
@@ -193,3 +215,60 @@ def test_tiff_that_cannot_be_written_blocks_the_scan(ioc):
         assert get(ioc, "SIM:QUAD01:CURRENT_SP") == 10.0, "nothing was moved"
     finally:
         put(ioc, "SCAN:TIFF", 0)
+
+
+def test_spectrometer(ioc):
+    """Energy, peak and spread of the beam on SCN03; CENTER moves only DIP01 until the spot is on X0."""
+    from beamimage_ioc.spectro import Calibration
+    cal = Calibration({"angle_deg": 24, "calibration": {"k": 0.0015}})
+    put(ioc, "SIM:SCN01:IN", 0)
+    put(ioc, "SIM:SCN03:IN", 1)
+    put(ioc, "SIM:DIP01:CURRENT_SP", 10.6)
+    try:
+        assert wait(lambda: get(ioc, "SIM:DIP01:CURRENT_RB") == pytest.approx(10.6, abs=0.01))
+        assert wait(lambda: state(ioc, "SCN03:STATUS") == "LIGHT" and get(ioc, "SCN03:FIT:X") < 100)
+        time.sleep(1.5)
+        assert get(ioc, "SCN03:SPEC:E0") == pytest.approx(cal.kinetic(cal.momentum(10.6)), rel=1e-4)
+        assert get(ioc, "SCN03:SPEC:E") == pytest.approx(11.31, abs=0.03)
+        assert get(ioc, "SCN03:SPEC:E_PEAK") == pytest.approx(11.31, abs=0.06)
+        assert get(ioc, "SCN03:SPEC:SPREAD") == pytest.approx(0.5, abs=0.05), "0.5 % with sigma0 taken out"
+        assert get(ioc, "SCN03:SPEC:I_CENTER") == pytest.approx(11.0, abs=0.02)
+        start(ioc, "SCN03:SPEC:CENTER", "SCN03:SPEC:STATE")
+        assert wait(lambda: state(ioc, "SCN03:SPEC:STATE") == "DONE", timeout=60), get(ioc, "SCN03:SPEC:MSG")
+        assert get(ioc, "SIM:DIP01:CURRENT_SP") == pytest.approx(11.0, abs=0.02), "only the dipole, to the centre"
+        assert wait(lambda: abs(get(ioc, "SCN03:FIT:X") - 160) <= 1.5)
+        assert get(ioc, "SCN03:SPEC:E") == pytest.approx(get(ioc, "SCN03:SPEC:E0"), abs=0.02)
+    finally:
+        put(ioc, "SIM:DIP01:CURRENT_SP", 0)
+        put(ioc, "SIM:SCN03:IN", 0)
+        put(ioc, "SIM:SCN01:IN", 1)
+    assert wait(lambda: get(ioc, "ACTIVE:NAME") == "SCN01" and state(ioc, "SCN01:STATUS") == "LIGHT")
+
+
+def test_spectrometer_refuses_and_puts_back(ioc):
+    """A fault while centring stops it and puts DIP01 back; with the spot gone it does not start."""
+    put(ioc, "SIM:SCN01:IN", 0)
+    put(ioc, "SIM:SCN03:IN", 1)
+    put(ioc, "SIM:DIP01:CURRENT_SP", 10.6)
+    try:
+        assert wait(lambda: state(ioc, "SCN03:STATUS") == "LIGHT")
+        put(ioc, "SCN03:SPEC:MAX_STEP", 0.02)           # slow: time to break it
+        start(ioc, "SCN03:SPEC:CENTER", "SCN03:SPEC:STATE")
+        assert wait(lambda: "move 2" in get(ioc, "SCN03:SPEC:MSG"), timeout=30), get(ioc, "SCN03:SPEC:MSG")
+        put(ioc, "SIM:DIP01:FAULT", "INTERLOCK")
+        assert wait(lambda: state(ioc, "SCN03:SPEC:STATE") == "FAILED", timeout=30), get(ioc, "SCN03:SPEC:MSG")
+        assert get(ioc, "SCN03:SPEC:MSG").endswith("back to 10.6"), get(ioc, "SCN03:SPEC:MSG")
+        put(ioc, "SIM:DIP01:FAULT", "NONE")
+        put(ioc, "SIM:SCN03:FAULT", "NO BEAM")
+        assert wait(lambda: state(ioc, "SCN03:STATUS") == "NO LIGHT")
+        start(ioc, "SCN03:SPEC:CENTER", "SCN03:SPEC:STATE")
+        assert wait(lambda: state(ioc, "SCN03:SPEC:STATE") == "FAILED"), get(ioc, "SCN03:SPEC:MSG")
+        assert "no light" in get(ioc, "SCN03:SPEC:MSG")
+    finally:
+        put(ioc, "SIM:SCN03:FAULT", "NONE")
+        put(ioc, "SIM:DIP01:FAULT", "NONE")
+        put(ioc, "SCN03:SPEC:MAX_STEP", 0.3)
+        put(ioc, "SIM:DIP01:CURRENT_SP", 0)
+        put(ioc, "SIM:SCN03:IN", 0)
+        put(ioc, "SIM:SCN01:IN", 1)
+    assert wait(lambda: get(ioc, "ACTIVE:NAME") == "SCN01" and state(ioc, "SCN01:STATUS") == "LIGHT")

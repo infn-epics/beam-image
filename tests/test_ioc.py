@@ -132,13 +132,16 @@ def test_wrong_camera_numbers_are_seen(camera):
     put("SIM:CMD", "ring")
     assert wait(lambda: get("CAM:MATCH") < 40 and get("FIT:MATCH") > 90)
     assert wait(lambda: get("MSG") == "camera numbers do not fit the image")
-    put("TEST:BEAM:SCN01:MODEL", 1)
+    model = CLIENT.get("TEST:BEAM:SCN01:MODEL", timeout=2)
+    assert model.raw.value.choices[model.raw.value.index] == "FIT", "the virtual image is the fit's at start"
 
     def difference():
         return abs(np.asarray(get("REAL")).astype(float) - np.asarray(get("VIRTUAL"))).mean()
     assert wait(lambda: difference() < 1)
     put("TEST:BEAM:SCN01:MODEL", 0)
-    assert wait(lambda: difference() > 4)
+    assert wait(lambda: difference() > 4), "the camera's numbers do not describe this image"
+    put("TEST:BEAM:SCN01:MODEL", 1)
+    assert wait(lambda: difference() < 1)
 
 
 @pytest.mark.parametrize("command, expected", [("noise", "NO LIGHT"), ("bright", "SATURATED"), ("small", "WRONG SIZE"),

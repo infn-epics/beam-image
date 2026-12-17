@@ -30,6 +30,9 @@ The virtual image can be made from either of two sets of numbers:
 | `CAM` | the camera's own statistics plugin, as other applications read them |
 | `FIT` | a Gaussian fitted by this IOC, only inside the screen and without the saturated pixels |
 
+The virtual image starts from `FIT`, the closer description of the spot; `MODEL` = `CAMERA` shows what the camera's
+statistics say instead. Both sets of numbers and both matches are always published.
+
 ## How it works
 
 ```
@@ -64,6 +67,14 @@ single panel serves all screens.
 - `ACTIVE:MODE` = `AUTO` (at start): the **first screen inserted, in the order of `devices`**. List the screens in beam
   order: the beam stops on the first one in, and those after it see nothing. With none inserted, the last one stays.
   Only screens with an `inserted_pv` are chosen.
+- After a dipole the beam goes to one line or the other: give each screen there a `path_pv` (e.g. the dipole's
+  readback) and the range in which the beam can reach it (`path_min`, `path_max`). The beam is then on the first
+  screen **inserted and on the path**; with several in after the dipole, the current decides which one:
+
+  ```yaml
+        - {name: SCN06, ..., path_pv: "LEL:MAG:DPSU01:DIP01:CURRENT_RB", path_min: 5}   # bent line
+        - {name: SCN07, ..., path_pv: "LEL:MAG:DPSU01:DIP01:CURRENT_RB", path_max: 1}   # straight on
+  ```
 - Writing `ACTIVE:SELECT` shows that screen and sets `MANUAL`: the motors are no longer followed until `AUTO` again.
 - `ACTIVE:NAME`, `ACTIVE:INDEX` say which screen is shown, `ACTIVE:INSERTED` which are in.
 
@@ -75,7 +86,7 @@ the screen shown.
 
 Each screen can have a `charge_pv`: the charge of a shot reaching it, from an ICT or a Faraday cup upstream.
 `CHARGE` is its last value (times `charge_scale`), and `CHARGE:ACC` the charge summed over the shots **while the screen
-is in** (always, for a screen without `inserted_pv`), e.g. to follow the dose taken by a screen. `CHARGE:RESET` sets it
+is hit**: the first inserted on the beam path (any, for a screen without `inserted_pv`), one screen at a time, e.g. to follow the dose taken by a screen. `CHARGE:RESET` sets it
 back to 0, and `CHARGE:SINCE` and `CHARGE:SHOTS` say since when and over how many shots.
 
 What is a shot:
@@ -179,6 +190,57 @@ IOC's file system. For each scan:
   e.g. `/nfs/data`); otherwise its rows go to the IOC's log.
 
 In simulation the images are written by the IOC itself, where it runs.
+
+## Spectrometer
+
+A screen after a dipole measures the beam's energy: give it a `spectrometer`. Everything is explicit in the
+configuration, so any dipole and screen can be used:
+
+```yaml
+        - name: SCN06
+          ...
+          spectrometer:
+            dipole: DIP01              # one of this screen's elements: its readback, and the setpoint CENTER moves
+            angle_deg: 24              # bending angle of the line the screen is on
+            calibration:               # field integral against current: k [T m/A], or a measured table
+              current: [12, 24, 36]    # A
+              int_b: [0.0200, 0.0382, 0.0568]   # T m
+              method: ratio            # ratio: int_b = mean(int_b / current) * I; interp: interpolated (saturation)
+            mass_mev: 0.511
+            c: 300                     # MeV/c per T m: 299.792458 (default), or as a formula rounds it
+            x0: 1109                   # where the reference trajectory lands (FIT:X units: px if not calibrated)
+            dispersion: -23500         # spot shift for a relative momentum change of 1 (100 %), signed
+            sigma0: 0                  # spot size with no energy spread, taken out of the spread (optional)
+            tolerance: 10              # CENTER: centred within this, from x0
+            max_step: 1                # CENTER: largest dipole move at once (A)
+            settle: 2                  # CENTER: wait after each move (s)
+```
+
+From the dipole's readback the IOC knows the momentum of the reference trajectory, p0 = c * int_b / angle, and its
+kinetic energy E0. From the spot:
+
+- `DELTA` = (FIT:X - x0) / dispersion, the beam's relative momentum deviation from p0;
+- `P`, `E`: the beam's momentum p0 * (1 + delta) and kinetic energy, from the centroid;
+- `E_PEAK`: the energy at the maximum of the X profile, the most frequent one (differs from `E` for a skewed spectrum);
+- `SPREAD`, `SPREAD_MEV`: the rms energy spread, from sigma x: sigma_delta = sqrt(sigma_x^2 - sigma0^2) / |dispersion|;
+- `I_CENTER`: the dipole current that would put the spot on x0 (keeps int_b proportional to the beam's momentum).
+
+`SPEC:CENTER` moves **only the dipole**, in steps of at most `MAX_STEP` with `SETTLE` after each, until the spot is
+within `TOL` of x0. As a scan: it needs `scan_enable`, everything that blocks a scan blocks it, a fault or `STOP` puts
+the dipole back; a scan and a centring never run together.
+
+| PV (`<iocprefix>:<screen>:SPEC:`) | |
+|---|---|
+| `I`, `INT_B`, `P0`, `E0` | dipole readback, its field integral, momentum and kinetic energy of the centre |
+| `DELTA`, `P`, `E`, `E_PEAK` | the beam: deviation (%), momentum, energy from the centroid and at the profile's peak |
+| `SPREAD`, `SPREAD_MEV` | rms energy spread, relative (%) and in MeV |
+| `I_CENTER` | dipole current centring the spot |
+| `CENTER`, `STOP`, `STATE`, `MSG` | centre with the dipole; `IDLE`, `RUNNING`, `DONE`, `STOPPED`, `FAILED`; why |
+| `TOL`, `MAX_STEP`, `SETTLE` | writable, start from the configuration |
+| `X0`, `DISPERSION` | from the configuration |
+
+In simulation a spectrometer screen with `sim: {energy: <MeV>, energy_spread: <relative rms>}` puts the spot where
+the calibration says, and widens it by the spread.
 
 ## Simulation
 
@@ -295,6 +357,8 @@ For each screen (an entry of `devices`):
 | `um_per_px` | 0 | size of a pixel on the screen, in um. 0: results in pixels |
 | `saturation` | 255 | counts of a saturated pixel: 255 for 8 bits, 4095 for 12 |
 | `charge_pv` | none | PV of the charge of a shot reaching the screen |
+| `spectrometer` | none | energy and energy spread, and centring with the dipole: see [Spectrometer](#spectrometer) |
+| `path_pv`, `path_min`, `path_max` | none, -1e30, 1e30 | the beam can reach the screen only while this PV is in range, e.g. a dipole's readback |
 | `sim` | none | the beam on this screen when simulating: see [Simulation](#simulation) |
 | `charge_scale`, `charge_egu` | 1, `pC` | factor from `charge_pv` to `charge_egu` (negative to change the sign), and that unit |
 | `elements` | none | magnets acting on the beam of the screen: see [Magnets](#magnets) |
@@ -315,7 +379,7 @@ The complete list, from the code: `pyioc docs --spec src/beamimage_ioc/pyioc.yam
 | PV | Meaning |
 |---|---|
 | `STATUS`, `MSG` | state of the screen, see below, and a short explanation |
-| `MODEL` | what the virtual image is made of: `CAMERA` or `FIT` (writable) |
+| `MODEL` | what the virtual image is made of: `FIT` (at start) or `CAMERA` (writable) |
 | `REAL`, `VIRTUAL`, `DIFF` | the images, `WIDTH` x `HEIGHT`, 8 bits, on one brightness scale. `DIFF` is 128 where they are equal, more where the real one is brighter |
 | `PROF:X`, `PROF:REAL_X`, `PROF:VIRTUAL_X` (and `Y`) | projections of the two images, and their axis |
 | `CAM:*`, `FIT:*` | `X`, `Y` (centroid), `SX`, `SY` (sigmas), `TILT` (deg), `MATCH` (%) |
@@ -379,6 +443,7 @@ pyioc-run example.yaml --check           # validate a configuration and show it 
 | `src/beamimage_ioc/analysis.py` | background, fit, virtual image and match; only numpy, no EPICS |
 | `src/beamimage_ioc/ioc.py` | reading the camera, records and status, active screen, charge, magnets |
 | `src/beamimage_ioc/scan.py` | automatic scans, what blocks them, their fits |
+| `src/beamimage_ioc/spectro.py` | spectrometer: dipole calibration, energy, spread, centring |
 | `src/beamimage_ioc/tiff.py` | saving a scan's images through the camera's TIFF plugin; index.csv |
 | `src/beamimage_ioc/sim.py` | the simulation: cameras, motors, charge, power supplies, faults |
 | `src/beamimage_ioc/pyioc.yaml` | parameters, as epik8s-pyioc validates them |

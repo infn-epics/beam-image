@@ -26,6 +26,7 @@ from softioc import asyncio_dispatcher, builder, softioc
 from .analysis import Gauss, Grid, analyse
 from .scan import Scan
 from .sim import Simulator
+from .spectro import Spectrometer
 
 NAN = float("nan")
 DISCONNECTED, WRONG_SIZE, STOPPED, SCREEN_OUT, NO_LIGHT, SATURATED, LIGHT = range(7)
@@ -202,6 +203,7 @@ class Screen:
         self.frame, self.camera, self.result, self.dark = None, None, None, None
         self.lock, self.redo, self.error = threading.Lock(), threading.Event(), ""
         self.inserted = None                    # True, False, or None: not known
+        self.path = None                        # value of path_pv, None: not known
         self.charge, self.charge_up = None, False   # last charge, and whether its PV answers
         self.tally = Tally(saved)
         self.elements = [Element(e) for e in parse_elements(conf.name, conf.elements)]
@@ -233,7 +235,7 @@ class Screen:
         self.rec = {}
         self._in("STATUS", builder.mbbIn, *STATES, initial_value=DISCONNECTED)
         self._in("MSG", builder.stringIn, initial_value="starting")
-        self.model = builder.mbbOut(n + "MODEL", "CAMERA", "FIT", initial_value=0, on_update=self._again,
+        self.model = builder.mbbOut(n + "MODEL", "CAMERA", "FIT", initial_value=1, on_update=self._again,
                                     DESC="Numbers the virtual image is made of")
         self._in("REAL", builder.WaveformIn, initial_value=pixels)
         self._in("VIRTUAL", builder.WaveformIn, initial_value=pixels)
@@ -303,6 +305,8 @@ class Screen:
             e.watch(monitor, self.ioc)
         if self.conf.inserted_pv:
             monitor(self.conf.inserted_pv, self._on_inserted)
+        if getattr(self.conf, "path_pv", ""):
+            monitor(self.conf.path_pv, self._on_path)
         if self.conf.charge_pv:
             monitor(self.conf.charge_pv, self._on_charge)
 
@@ -310,6 +314,22 @@ class Screen:
         self.inserted = None if v is None else bool(v)
         if self.active:
             self.active.wake.set()
+
+    def _on_path(self, v):
+        self.path = v
+        if self.active:
+            self.active.wake.set()
+
+    def on_path(self):
+        """Whether the beam can reach the screen (path_pv inside path_min..path_max); without path_pv, always.
+        Not known (no answer) counts as not."""
+        if not getattr(self.conf, "path_pv", ""):
+            return True
+        return self.path is not None and self.conf.path_min <= self.path <= self.conf.path_max
+
+    def hit(self):
+        """Whether the beam is on this screen: the first inserted one on the beam path (Active decides)."""
+        return self.active.hit is self if self.active else self.on_screen() and self.on_path()
 
     def on_screen(self):
         """Whether the beam hits the screen. Without inserted_pv it is always taken as in."""
@@ -328,8 +348,8 @@ class Screen:
             self.count(1)
 
     def count(self, shots):
-        """Add the last charge, once for each shot, if the screen is in."""
-        if self.charge is not None and self.on_screen():
+        """Add the last charge, once for each shot, if the beam is on this screen (only one at a time)."""
+        if self.charge is not None and self.hit():
             self.tally.add(self.charge, shots)
             self.show_tally()
 
@@ -485,6 +505,7 @@ class Active:
         self.screens, self.period, self.current = screens, period, None
         self.lock, self.wake = threading.Lock(), threading.Event()
         self.fixed = set()       # (record, field) this softioc cannot change at runtime
+        self.hit = None          # the screen the beam is on, if any
         n, names = "ACTIVE:", [s.name for s in screens]
         self.mode = builder.mbbOut(n + "MODE", "AUTO", "MANUAL", initial_value=self.AUTO,
                                    on_update=lambda _: self.wake.set(), DESC="AUTO: the first screen inserted")
@@ -550,10 +571,13 @@ class Active:
     def choose(self):
         inserted = [s for s in self.screens if s.inserted]
         self.inserted.set(" ".join(s.name for s in inserted))
+        # the beam stops at the first screen in, among those it can reach (path_pv: after a dipole, one line or the other)
+        reached = [s for s in inserted if s.on_path()]
+        self.hit = reached[0] if reached else None
         if self.mode.get() == self.MANUAL:
             target = self.screens[int(self.select.get())]
-        else:   # the beam stops at the first screen in; with none in, the last one stays
-            target = inserted[0] if inserted else self.current
+        else:   # the one hit; else the first in; with none in, the last one stays
+            target = self.hit or (inserted[0] if inserted else self.current)
         if target is not None and target is not self.current:
             self.switch(target)
 
@@ -648,6 +672,8 @@ def run(instance):
     active = Active(screens, instance.period)
     monitor = Monitor(context, dispatcher, sim)
     scan = Scan(instance, screens, monitor)
+    spectrometers = [Spectrometer(s, scan, monitor, instance) for s in screens if getattr(s.conf, "spectrometer", None)]
+    scan.movers = spectrometers         # a scan does not start while one of them centres the spot, nor the reverse
     builder.LoadDatabase()
     softioc.iocInit(dispatcher)     # pyioc-run writes <config_dir>/pvlist.txt after it
     print(f"charge kept in {store.path}" if store.path else "charge not kept across restarts: no autosave_dir",
@@ -659,6 +685,7 @@ def run(instance):
     threads = [threading.Thread(target=s.run, name=s.name, daemon=True) for s in screens]
     threads.append(threading.Thread(target=active.run, name="ACTIVE", daemon=True))
     threads.append(threading.Thread(target=scan.watch, name="scan-ready", daemon=True))
+    threads += [threading.Thread(target=sp.run, name=f"{sp.screen.name}-spec", daemon=True) for sp in spectrometers]
     if store.path:
         threads.append(threading.Thread(target=store.run, args=(screens,), name="charge", daemon=True))
     if sim:
