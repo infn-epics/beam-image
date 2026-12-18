@@ -19,7 +19,10 @@ From the dipole's readback: the reference momentum p0 = c * int_b / angle, and i
 
 sigma0 is the size the spot would have with no energy spread (betatron size, optional). CENTER moves only the dipole,
 in steps of at most MAX_STEP, until the spot is within TOL of x0: the current that centres it keeps int_b
-proportional to the beam's momentum. Everything that blocks a scan blocks it, a fault stops it and puts the dipole
+proportional to the beam's momentum. It starts from the dipole's current value: with no light on the screen (the
+dipole far from the beam's momentum, even at 0 A with the screen off the beam path) it first searches, raising the
+dipole by SEARCH_STEP (``search_step``, default max_step) after each SETTLE towards its ``max``, until a spot appears;
+none up to the max: it stops and puts the dipole back. Everything that blocks a scan blocks it, a fault stops it and puts the dipole
 back; it needs scan_enable, and never runs with a scan.
 """
 import math
@@ -30,7 +33,7 @@ import numpy as np
 from softioc import builder
 
 NAN = float("nan")
-SATURATED, LIGHT = 5, 6         # screen STATUS (ioc.STATES): a saturated spot still has a usable position
+NO_LIGHT, SATURATED, LIGHT = 4, 5, 6   # screen STATUS (ioc.STATES): a saturated spot still has a usable position
 STATES = ("IDLE", "RUNNING", "DONE", "STOPPED", "FAILED")
 IDLE, RUNNING, DONE, STOPPED, FAILED = range(5)
 
@@ -130,7 +133,10 @@ class Spectrometer:
                                      PREC=2, DRVL=0, DESC="Largest dipole move at once")
         self.settle = builder.aOut(n + "SETTLE", initial_value=float(spec.get("settle", 1)), EGU="s", PREC=1,
                                    DRVL=0, DESC="Wait after each move")
+        self.search_step = builder.aOut(n + "SEARCH_STEP", initial_value=float(spec.get("search_step", spec.get("max_step", 1))),
+                                        EGU="A", PREC=2, DRVL=0, DESC="Dipole step while no spot is seen")
         self.moves = int(spec.get("max_moves", 30))
+        self.searching = False
         builder.Action(n + "CENTER", on_update=lambda _: self.start(), DESC="Centre the spot with the dipole")
         builder.Action(n + "STOP", on_update=lambda _: self.stop.set(), DESC="Stop, dipole back")
 
@@ -209,7 +215,7 @@ class Spectrometer:
         self.thread.start()
 
     def _check(self, moving):
-        found = self.scan.blockers(self.screen, self.dipole, moving=moving, saturated=True)
+        found = self.scan.blockers(self.screen, self.dipole, moving=moving, saturated=True, dark=self.searching)
         if found:
             raise SpectroError(found[0])
 
@@ -232,6 +238,39 @@ class Spectrometer:
             self._wait(0.05)
         raise SpectroError(f"no new image from {self.screen.name}")
 
+    def _spot(self, images=2):
+        """Whether the next images (arrived after now, all of them) have a usable spot: one at the edge of the screen,
+        coming in, can come and go."""
+        after, seen, end = time.time(), None, time.monotonic() + self.ioc.scan_timeout
+        for _ in range(images):
+            while True:
+                frame, arrived, status, fit = self.screen.latest
+                if arrived > after and frame is not None and frame != seen:
+                    break
+                if time.monotonic() > end:
+                    raise SpectroError(f"no new image from {self.screen.name}")
+                self._wait(0.05)
+            seen = frame
+            if status not in (LIGHT, SATURATED) or not math.isfinite(fit[0]):
+                return False
+        return True
+
+    def _search(self, sp, high):
+        """No light: raise the dipole from where it is, SEARCH_STEP at a time, until a spot is seen."""
+        if not math.isfinite(high):
+            raise SpectroError(f"no spot on {self.screen.name}, and {self.dipole.name} has no max to search up to")
+        while not self._spot():
+            now = self.dipole.sp
+            step = self.search_step.get()
+            new = float(min(now + step, high))
+            if step <= 0 or new - now < 1e-6:
+                raise SpectroError(f"no spot on {self.screen.name} with {self.dipole.name} up to {now:.4g}")
+            self.rec["MSG"].set(f"searching: {self.dipole.name} {now:.4g} -> {new:.4g}, no spot on {self.screen.name}")
+            self.wrote = True
+            self.channels.put(sp, new)
+            self._reach(new)
+            self._wait(self.settle.get())
+
     def _reach(self, value):
         end = time.monotonic() + self.ioc.scan_timeout
         while time.monotonic() < end:
@@ -244,10 +283,15 @@ class Spectrometer:
     def center(self):
         sp = self.dipole.spec["pv"] + self.ioc.element_sp
         start, status, text, moved = self.dipole.sp, FAILED, "", False
+        self.wrote = False          # the search wrote the dipole
         try:
             self.rec["MSG"].set("starting")
+            self.searching = True       # from the dipole's current value: no light yet is no reason to refuse
             self._check(moving=False)
             low, high = self.dipole.spec.get("min", -math.inf), self.dipole.spec.get("max", math.inf)
+            if self.screen.values["STATUS"] == NO_LIGHT:
+                self._search(sp, high)
+            self.searching = False
             for move in range(self.moves + 1):
                 x = self._x()
                 off = x - self.x0
@@ -275,7 +319,8 @@ class Spectrometer:
             text = f"error: {e!r}"
             print(f"{self.screen.name} spectrometer: {e!r}", flush=True)
         finally:
-            if moved and status != DONE and start is not None:     # refused before moving: nothing to put back
+            self.searching = False
+            if (moved or self.wrote) and status != DONE and start is not None:     # refused before moving: nothing to put back
                 try:
                     self.channels.put(sp, float(start))
                     text += f", {self.dipole.name} back to {start:.4g}"

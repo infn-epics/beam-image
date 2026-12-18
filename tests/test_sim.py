@@ -309,6 +309,27 @@ def test_spectrometer(ioc):
     assert wait(lambda: get(ioc, "ACTIVE:NAME") == "SCN01" and state(ioc, "SCN01:STATUS") == "LIGHT")
 
 
+def test_spectrometer_searches_from_zero(ioc):
+    """CENTER from DIP01 at 0 A (SCN03 off the beam path, no light): it raises the dipole from there until the spot
+    appears, then centres it."""
+    put(ioc, "SIM:SCN01:IN", 0)
+    put(ioc, "SIM:SCN03:IN", 1)
+    put(ioc, "SIM:DIP01:CURRENT_SP", 0)
+    try:
+        assert wait(lambda: get(ioc, "SIM:DIP01:CURRENT_RB") == pytest.approx(0, abs=0.01))
+        assert wait(lambda: state(ioc, "SCN03:STATUS") == "NO LIGHT")
+        start(ioc, "SCN03:SPEC:CENTER", "SCN03:SPEC:STATE")
+        assert wait(lambda: get(ioc, "SCN03:SPEC:MSG").startswith("searching: DIP01 0 -> 1"), timeout=10), \
+            get(ioc, "SCN03:SPEC:MSG")
+        assert wait(lambda: state(ioc, "SCN03:SPEC:STATE") == "DONE", timeout=120), get(ioc, "SCN03:SPEC:MSG")
+        assert get(ioc, "SIM:DIP01:CURRENT_SP") == pytest.approx(11.0, abs=0.05), "searched, then centred"
+    finally:
+        put(ioc, "SIM:DIP01:CURRENT_SP", 0)
+        put(ioc, "SIM:SCN03:IN", 0)
+        put(ioc, "SIM:SCN01:IN", 1)
+    assert wait(lambda: get(ioc, "ACTIVE:NAME") == "SCN01" and state(ioc, "SCN01:STATUS") == "LIGHT")
+
+
 def test_spectrometer_on_a_saturated_spot(ioc):
     """Saturated: energy and centring still work (the fit leaves the saturated pixels out); the spread is flagged."""
     put(ioc, "SIM:SCN01:IN", 0)
@@ -347,17 +368,28 @@ def test_spectrometer_refuses_and_puts_back(ioc):
         assert wait(lambda: state(ioc, "SCN03:SPEC:STATE") == "FAILED", timeout=30), get(ioc, "SCN03:SPEC:MSG")
         assert get(ioc, "SCN03:SPEC:MSG").endswith("back to 10.6"), get(ioc, "SCN03:SPEC:MSG")
         put(ioc, "SIM:DIP01:FAULT", "NONE")
+        assert wait(lambda: get(ioc, "SIM:DIP01:STATE_RB") == 1)
         put(ioc, "SIM:SCN03:FAULT", "NO BEAM")
         assert wait(lambda: state(ioc, "SCN03:STATUS") == "NO LIGHT")
+        put(ioc, "SCN03:SPEC:SEARCH_STEP", 5)           # no spot anywhere: it searches up to the max, then gives up
+        start(ioc, "SCN03:SPEC:CENTER", "SCN03:SPEC:STATE")
+        assert wait(lambda: state(ioc, "SCN03:SPEC:STATE") == "FAILED", timeout=60), get(ioc, "SCN03:SPEC:MSG")
+        msg = get(ioc, "SCN03:SPEC:MSG")
+        assert msg.startswith("no spot on SCN03 with DIP01 up to 20") and msg.endswith("back to 10.6"), msg
+        assert wait(lambda: get(ioc, "SIM:DIP01:CURRENT_SP") == pytest.approx(10.6, abs=0.01))
+        put(ioc, "SIM:SCN03:FAULT", "NONE")
+        put(ioc, "SIM:SCN03:IN", 0)                     # a fault other than no light: refused, the dipole not written
+        assert wait(lambda: state(ioc, "SCN03:STATUS") == "SCREEN OUT")
         written = get(ioc, "SIM:DIP01:CURRENT_SP").timestamp
         start(ioc, "SCN03:SPEC:CENTER", "SCN03:SPEC:STATE")
         assert wait(lambda: state(ioc, "SCN03:SPEC:STATE") == "FAILED"), get(ioc, "SCN03:SPEC:MSG")
-        assert "no light" in get(ioc, "SCN03:SPEC:MSG") and "back to" not in get(ioc, "SCN03:SPEC:MSG")
+        assert "back to" not in get(ioc, "SCN03:SPEC:MSG"), get(ioc, "SCN03:SPEC:MSG")
         assert get(ioc, "SIM:DIP01:CURRENT_SP").timestamp == written, "refused before moving: the dipole not written"
     finally:
         put(ioc, "SIM:SCN03:FAULT", "NONE")
         put(ioc, "SIM:DIP01:FAULT", "NONE")
         put(ioc, "SCN03:SPEC:MAX_STEP", 0.3)
+        put(ioc, "SCN03:SPEC:SEARCH_STEP", 1)
         put(ioc, "SIM:DIP01:CURRENT_SP", 0)
         put(ioc, "SIM:SCN03:IN", 0)
         put(ioc, "SIM:SCN01:IN", 1)

@@ -31,7 +31,7 @@ NAN = float("nan")
 MAX_STEPS = 101
 IDLE, RUNNING, DONE, STOPPED, FAILED = range(5)
 STATES = (("IDLE", 0), ("RUNNING", 0), ("DONE", 0), ("STOPPED", 1), ("FAILED", 2))
-SATURATED, LIGHT = 5, 6         # STATUS of a screen with a saturated spot, with a usable one (ioc.STATES)
+NO_LIGHT, SATURATED, LIGHT = 4, 5, 6         # STATUS of a screen with a saturated spot, with a usable one (ioc.STATES)
 RESULTS = ("I", "X", "Y", "SX", "SY")
 
 
@@ -194,16 +194,18 @@ class Scan:
         if self.stop.wait(seconds):
             raise Stopped
 
-    def blockers(self, screen, element, moving=False, saturated=False):
+    def blockers(self, screen, element, moving=False, saturated=False, dark=False):
         """Every reason the scan cannot start (moving=False) or go on (moving=True: the scanned magnet's readback
         may lag its setpoint). Empty: it can. saturated=True: a saturated spot is good enough (only its position
-        is used, and the fit leaves the saturated pixels out)."""
+        is used, and the fit leaves the saturated pixels out). dark=True: no light is good enough too (the spectrometer
+        searching for the spot with its dipole)."""
         found = []
         if not self.ioc.scan_enable:
             found.append("scans disabled: scan_enable in values")
         if element is None:
             found.append(f"choose a magnet of {screen.name}")
-        if screen.values["STATUS"] not in ((LIGHT, SATURATED) if saturated else (LIGHT,)):
+        usable = (LIGHT, SATURATED) if saturated else (LIGHT,)
+        if screen.values["STATUS"] not in (usable + (NO_LIGHT,) if dark else usable):
             found.append(f"{screen.name}: {screen.values['MSG']}")
         if screen.conf.inserted_pv and screen.inserted is not True:
             found.append(f"{screen.name} is not inserted")
