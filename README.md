@@ -247,6 +247,7 @@ configuration, so any dipole and screen can be used:
             tolerance: 10              # CENTER: centred within this, from x0
             max_step: 1                # CENTER: largest dipole move at once (A)
             settle: 2                  # CENTER: wait after each move (s)
+            search_step: 2             # CENTER with no light: dipole step while searching for the spot (A), default max_step
 ```
 
 From the dipole's readback the IOC knows the momentum of the reference trajectory, p0 = c * int_b / angle, and its
@@ -259,7 +260,12 @@ kinetic energy E0. From the spot:
 - `I_CENTER`: the dipole current that would put the spot on x0 (keeps int_b proportional to the beam's momentum).
 
 `SPEC:CENTER` moves **only the dipole**, in steps of at most `MAX_STEP` with `SETTLE` after each, until the spot is
-within `TOL` of x0. As a scan: it needs `scan_enable`, everything that blocks a scan blocks it, a fault or `STOP` puts
+within `TOL` of x0. It starts from the dipole's current value, whatever it is: with **no light** on the screen (the
+dipole far from the beam's momentum, even at 0 A with the screen off the beam path) it first **searches**, raising the
+dipole by `SEARCH_STEP` with `SETTLE` after each towards its `max`, until two images in a row have a usable spot; no
+spot up to the max: it fails and puts the dipole back. Keep `SEARCH_STEP` smaller than the dipole change that moves
+the spot across the screen, or the spot can be stepped over. Any other fault (camera, screen out, charge, a magnet)
+still refuses at once, without writing the dipole. As a scan: it needs `scan_enable`, everything that blocks a scan blocks it, a fault or `STOP` puts
 the dipole back; a scan and a centring never run together.
 
 | PV (`<iocprefix>:<screen>:SPEC:`) | |
@@ -269,7 +275,7 @@ the dipole back; a scan and a centring never run together.
 | `SPREAD`, `SPREAD_MEV` | rms energy spread, relative (%) and in MeV |
 | `I_CENTER` | dipole current centring the spot |
 | `CENTER`, `STOP`, `STATE`, `MSG` | centre with the dipole; `IDLE`, `RUNNING`, `DONE`, `STOPPED`, `FAILED`; why |
-| `TOL`, `MAX_STEP`, `SETTLE` | writable, start from the configuration |
+| `TOL`, `MAX_STEP`, `SETTLE`, `SEARCH_STEP` | writable, start from the configuration |
 | `X0`, `DISPERSION` | from the configuration |
 
 In simulation a spectrometer screen with `sim: {energy: <MeV>, energy_spread: <relative rms>}` puts the spot where
